@@ -6,7 +6,8 @@ import { loadConfig } from "./config.js";
 import { openDb } from "./db.js";
 import { log, setLogLevel } from "./logger.js";
 import { Orchestrator } from "./orchestrator.js";
-import { Tracer, exportConfigFromEnv } from "./tracing.js";
+import { Tracer, exportConfigFromEnv, type SpanSink } from "./tracing.js";
+import { LangSmithExporter, langSmithConfigFromEnv } from "./langsmith.js";
 import { loadSecrets } from "./redact.js";
 import { RunStore } from "./store.js";
 import { createProviders } from "./llm/index.js";
@@ -35,7 +36,9 @@ async function main() {
   const executionOn = !(sandbox instanceof NoSandbox);
 
   const traceExport = exportConfigFromEnv(process.env);
-  const tracer = new Tracer(db, traceExport);
+  const ls = langSmithConfigFromEnv(process.env);
+  const sinks: SpanSink[] = ls ? [new LangSmithExporter(ls)] : [];
+  const tracer = new Tracer(db, traceExport, "multi-agent-sdlc", sinks);
   const pipeline = new Orchestrator(cfg, store, await createProviders(cfg), sandbox, executionOn, tracer);
   const app = createApp(cfg, store, pipeline, auth);
 
@@ -46,6 +49,7 @@ async function main() {
       models: cfg.llmMode === "live" ? cfg.models : "mock",
       execution: executionOn ? "docker" : "off",
       traceExport: traceExport ? new URL(traceExport.endpoint).host : "off",
+      langsmith: ls ? ls.project : "off",
       users: auth.userCount(),
       signupOpen: auth.signupOpen(),
     });

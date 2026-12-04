@@ -1,6 +1,6 @@
 # Architecture
 
-Multi-Agent SDLC turns one raw idea into a running web app. A **supervisor agent** directs four **tool-using agents** (Product Manager, Engineer, QA, SRE). The agents write real code, run real tests in Docker and deploy a real container. **Guardrails in code** enforce the delivery rules, so no model can skip a gate or claim a test passed when it didn't. A live **kanban board** shows every step.
+Multi-Agent SDLC turns one raw idea into a running web app. A **supervisor agent** directs four **tool-using agents** (Product Manager, Engineer, QA, SRE), wired together as a **LangGraph** graph. The agents write real code, run real tests in Docker and deploy a real container. **Guardrails in code** enforce the delivery rules, so no model can skip a gate or claim a test passed when it didn't. A live **kanban board** shows every step.
 
 This document covers how the parts fit together and why they are built the way they are. For setup, see [README.md](README.md). For operations, see [docs/RUNBOOK.md](docs/RUNBOOK.md).
 
@@ -13,7 +13,7 @@ flowchart LR
   U[User in the browser] -- idea, approvals --> API[Express API<br/>src/app.ts]
   API <--> DB[(SQLite<br/>users, sessions, runs)]
   API -- SSE live updates --> U
-  API --> ORC[Orchestrator<br/>src/orchestrator.ts]
+  API --> ORC[Orchestrator + LangGraph<br/>src/orchestrator.ts, src/graph.ts]
 
   subgraph Team["Agent team (one run)"]
     SUP[Supervisor agent] -->|assign / assign_parallel| PM[PM agent]
@@ -31,24 +31,25 @@ flowchart LR
 
   ORC --> Team
   ORC -. guardrails .- SUP
-  Team --> LLM[LLM providers<br/>Gemini / Claude / mock]
+  Team --> LLM[LLM providers<br/>Gemini / Claude via native SDKs or LangChain, mock]
   ENG & QA --> WS[(Workspace<br/>data/workspaces/run)]
   ENG & QA & SRE --> DOCK[Docker sandbox<br/>build, test, deploy]
   DOCK --> APP[Generated app<br/>container on 127.0.0.1]
   ORC -. spans .-> TR[Tracer<br/>src/tracing.ts]
   TR --> DB
   TR -. OTLP, optional .-> LF[Langfuse or any<br/>OpenTelemetry backend]
+  TR -. SDK, optional .-> LS[LangSmith]
 ```
 
 | Layer | Files | Job |
 |---|---|---|
 | Web and API | `src/app.ts`, `src/auth.ts`, `public/` | Accounts, REST API, Server-Sent Events, the kanban board |
-| Orchestration | `src/orchestrator.ts` | Run queue, supervisor loop, guardrails, gates, rework limits, approvals, resume, budget |
+| Orchestration | `src/orchestrator.ts`, `src/graph.ts` | Run queue, the LangGraph graph (supervisor and agent nodes), guardrails, gates, rework limits, approvals, resume, budget |
 | Agents | `src/agents/agent.ts`, `roles.ts`, `prompts.ts` | The plan/act/observe loop, each role's tools, and the system prompts |
-| Model providers | `src/llm/*.ts` | Provider-neutral tool calling for Gemini, Claude and an offline mock |
+| Model providers | `src/llm/*.ts` | Provider-neutral tool calling: native Gemini and Claude SDKs, LangChain chat models (`MODEL_SDK=langchain`), and an offline mock |
 | Execution | `src/workspace.ts`, `src/sandbox.ts` | Safe file writes; building, testing and deploying in Docker |
 | Storage | `src/db.ts`, `src/store.ts` | SQLite (users, sessions, runs), per-run workspaces on disk |
-| Observability | `src/tracing.ts` | Spans for runs, agents, model calls, tool calls and sandbox commands; optional OTLP export |
+| Observability | `src/tracing.ts`, `src/langsmith.ts` | Spans for runs, agents, model calls, tool calls and sandbox commands; LangSmith and OTLP (Langfuse) export |
 | Evals | `src/evals.ts`, `src/judge.ts`, `scripts/eval.ts`, `evals/` | Run cases end to end; a judge agent checks hidden criteria against the deployed app; metrics, variance and baselines |
 | Cross-cutting | `src/config.ts`, `src/cost.ts`, `src/logger.ts`, `src/redact.ts`, `src/report.ts` | Environment config, pricing and spend caps, JSON logs, secret redaction, Markdown run reports |
 
@@ -129,9 +130,21 @@ Every finish call must include a **Handoff Packet** (Stage Completed, Key Artifa
 
 **Ownership is enforced.** The Engineer cannot write `qa_tests/`. QA can only write there. No agent can write `Dockerfile`, dotfiles, `node_modules`, or any path outside the workspace.
 
-### 3.3 The supervisor
+### 3.3 The supervisor and the LangGraph graph (`src/graph.ts`)
 
-The supervisor is an LLM agent with five tools:
+```mermaid
+flowchart LR
+  START((start)) --> SUP[supervisor node]
+  SUP -- assign --> PM[pm] & ENG[engineer] & QA[qa] & SRE[sre]
+  SUP -- assign_parallel --> ENG2[engineer] & QAP[qa prep]
+  SUP -- refused move or message --> SUP
+  PM & ENG & QA & SRE & ENG2 & QAP --> SUP
+  SUP -- complete_run / block_run --> END((end))
+```
+
+The run is a LangGraph `StateGraph`. The **supervisor node** makes one model call per visit and proposes a move as a tool call. The move is checked by the guardrails (section 4) **before** the conditional edge routes anywhere. A refused move loops back to the supervisor as a tool error. An allowed move is routed with `Send` to the agent node. `assign_parallel` sends to the Engineer and QA (prep) nodes in the same superstep, so they run concurrently. Each **agent node** runs that agent's tool loop to completion and appends its result to the supervisor's inbox. Agent nodes record errors instead of throwing, so a parallel sibling always finishes before the graph stops. A pause for approval or an error routes to `END`. No LangGraph checkpointer is used: runs are persisted in SQLite and resumed from the blackboard.
+
+The supervisor proposes moves with five tools:
 
 | Tool | Effect |
 |---|---|
@@ -199,6 +212,7 @@ All agents use one small interface: `Conversation.next({ text?, toolResults? }) 
 | Provider | How it works |
 |---|---|
 | **Gemini** (`@google/genai`) | `generateContent` with `functionDeclarations`. Schemas are converted to Gemini's JSON Schema subset. The model's parts are kept exactly as returned (they carry thought signatures). Retries with backoff on 429 and 5xx. Clear errors for quota, overload and blocked prompts. A failed turn is rolled back so it can be retried |
+| **LangChain** (`MODEL_SDK=langchain`) | `ChatGoogleGenerativeAI` or `ChatAnthropic` with `bindTools`. The assistant messages are kept as LangChain returns them, which preserves Gemini thought signatures and Claude thinking blocks. Usage comes from `usage_metadata`. Errors map to the same retryable and non-retryable cases. Tested with a scripted chat model, not yet live |
 | **Claude** (`@anthropic-ai/sdk`) | `messages.stream` with tools and `tool_choice: auto`. The full assistant content (thinking blocks included) is kept in history. Refusals are handled |
 | **Mock** | Scripted agents that call the same tools and react to the real results. Used without an API key and in tests. Its Engineer ships a real bug that QA's real test catches |
 
@@ -276,6 +290,7 @@ flowchart TB
 
 - **One trace per run.** Spans nest as `run`, then `supervisor`, then one `agent` span per assignment. Inside each agent are its `llm`, `tool` and `exec` spans. Parallel agents share the supervisor as parent and overlap in time.
 - **Where spans come from.** Each `Conversation` is wrapped, so every model call becomes an `llm` span with the model, input and output token counts, cost, stop reason and the tools the model called, plus clipped previews of input and output. The agent loop times every tool call (`tool` span, marked when a guardrail refused it). `RoleContext.exec` records every Docker command (`exec` span with the exit code and output).
+- **LangSmith** (`src/langsmith.ts`). When `LANGSMITH_API_KEY` is set, spans are buffered per trace and, when the run span closes (finish, pause or failure), posted through the LangSmith SDK as a `RunTree`. The run and agents become `chain` runs, model calls `llm` runs with `usage_metadata`, and tool calls and sandbox commands `tool` runs, parents before children.
 - **Storage and export.** Spans go into the `spans` table. When `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` are set, or `OTEL_EXPORTER_OTLP_ENDPOINT` is, they are also batched every 5 s and posted as OTLP/HTTP JSON. Langfuse's endpoint is `/api/public/otel/v1/traces`, with Basic auth. Model calls use the OpenTelemetry GenAI attribute names (`gen_ai.request.model`, `gen_ai.usage.input_tokens`, …) and `langfuse.observation.type=generation`.
 - **Redaction.** Every attribute is clipped to 4,000 characters and redacted before it is stored or exported.
 
@@ -318,11 +333,11 @@ All configuration comes from environment variables. `.env` is loaded at startup,
 | Group | Variables |
 |---|---|
 | Keys | `GEMINI_API_KEY`, `ANTHROPIC_API_KEY` |
-| Models | `SUPERVISOR_MODEL`, `PM_MODEL`, `ENGINEER_MODEL`, `QA_MODEL`, `SRE_MODEL`, `GEMINI_MODEL`, `ANTHROPIC_MODEL`, `AGENT_PROVIDER`, `GEMINI_THINKING_LEVEL`, `AGENT_EFFORT`, `LLM_MODE` |
+| Models | `MODEL_SDK`, `JUDGE_MODEL`, `SUPERVISOR_MODEL`, `PM_MODEL`, `ENGINEER_MODEL`, `QA_MODEL`, `SRE_MODEL`, `GEMINI_MODEL`, `ANTHROPIC_MODEL`, `AGENT_PROVIDER`, `GEMINI_THINKING_LEVEL`, `AGENT_EFFORT`, `LLM_MODE` |
 | Cost | `DEFAULT_RUN_BUDGET_USD`, `MAX_RUN_BUDGET_USD` |
 | Execution | `EXECUTION` (`docker` or `off`), `ALLOWED_DEPENDENCIES` |
 | Server | `PORT`, `DATA_DIR`, `ALLOW_SIGNUP`, `SECURE_COOKIES`, `MAX_CONCURRENT_RUNS`, `MAX_IDEA_CHARS`, `MAX_REWORK_CYCLES`, `LOG_LEVEL` |
-| Tracing | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` |
+| Tracing | `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`, `LANGSMITH_ENDPOINT`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` |
 
 If the configured models need a key that is missing, the app starts with simulated agents. With `LLM_MODE=live` set, it refuses to start instead.
 
@@ -344,5 +359,6 @@ If the configured models need a key that is missing, the app starts with simulat
 - **Local deploys.** The generated app is deployed to the local Docker daemon on `127.0.0.1`. Hosting it publicly is a separate step (see the runbook).
 - **Narrow parallelism.** Only Engineer plus QA prep can run in parallel. Splitting the Engineer's work across sub-agents would be the next step.
 - **Answered messages, not live calls.** Agents cannot interrupt each other mid-turn. Messages arrive on the recipient's next turn.
+- **LangChain models not run live.** `MODEL_SDK=langchain` is tested with a scripted chat model only, so `native` remains the default.
 - **Not yet run against a live model.** The multi-agent version, tracing, evals and security have been verified with the offline agents and real Docker. A live Gemini run produced and deployed an app only with the earlier single-call version. Langfuse export has been tested against a local receiver, not a real Langfuse project.
 - **Deployed apps can reach the network.** Tests run with no network, but deployed containers sit on Docker's default bridge network, so they can make outbound requests.
