@@ -1,18 +1,25 @@
-// Runs the eval suite: each case goes through the full multi-agent pipeline,
-// the deployed app is probed over HTTP, and every run is scored from what
-// actually happened. Results are written to evals/results/.
+// Eval runner. Each case goes through the full multi-agent pipeline, an
+// independent judge agent tests the deployed app against hidden acceptance
+// criteria, and per-run and per-case metrics are written to evals/results/.
 //
-//   npm run eval                      offline mock agents (free), real Docker if available
-//   npm run eval -- --live            the models configured in .env (costs money)
-//   npm run eval -- --case ecommerce  one case
-//   npm run eval -- --min 70          exit 1 if the average score is below 70
+//   npm run eval                              offline mock agents: checks the harness, not model quality
+//   npm run eval -- --live                    the models configured in .env (costs money)
+//   npm run eval -- --live --repeat 3         3 runs per case: mean, spread, success rate
+//   npm run eval -- --split heldout           only one split (dev | heldout | adversarial)
+//   npm run eval -- --case ecommerce
+//   npm run eval -- --baseline evals/results/<file>.json   exit 1 on regression
+//   npm run eval -- --no-judge                skip the judge (operational metrics only)
+//
+// JUDGE_MODEL picks the judge's model (default: the supervisor's model). Use a
+// different model from the team's where you can, so it is not grading its own work.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { loadConfig } from "../src/config.js";
 import { openDb } from "../src/db.js";
-import { metricsFor, score, type EvalCase, type ProbeResult } from "../src/evals.js";
+import { compareToBaseline, metricsFor, summarizeCase, type CaseSummary, type EvalCase, type ProbeResult, type RunMetrics } from "../src/evals.js";
+import { judgeRun, type JudgeResult } from "../src/judge.js";
 import { createProviders } from "../src/llm/index.js";
 import { setLogLevel } from "../src/logger.js";
 import { Orchestrator } from "../src/orchestrator.js";
@@ -41,7 +48,7 @@ async function probe(d: Deployment, p: EvalCase["probes"][number]): Promise<Prob
     });
     const body = await res.text();
     const passed = res.status === p.expectStatus && (!p.expectBodyContains || body.includes(p.expectBodyContains));
-    return { name: p.name, passed, detail: `${res.status}${p.expectBodyContains ? `, body ${body.includes(p.expectBodyContains) ? "contains" : "lacks"} "${p.expectBodyContains}"` : ""}` };
+    return { name: p.name, passed, detail: String(res.status) };
   } catch (err) {
     return { name: p.name, passed: false, detail: String(err) };
   }
@@ -59,16 +66,21 @@ function waitDone(store: RunStore, id: string): Promise<Run> {
   });
 }
 
+const pct = (x: number | null | undefined) => (x === null || x === undefined || Number.isNaN(x) ? "–" : `${Math.round(x * 100)}%`);
+const num = (x: number) => (Number.isNaN(x) ? "–" : String(x));
+
 async function main() {
   if (existsSync(".env")) process.loadEnvFile(".env");
   loadSecrets();
   setLogLevel("warn");
-  const cases: EvalCase[] = JSON.parse(readFileSync(opt("cases") ?? "evals/cases.json", "utf8"));
-  const selected = opt("case") ? cases.filter((c) => c.id === opt("case")) : cases;
-  if (!selected.length) throw new Error(`No eval case named ${opt("case")}`);
+  const live = flag("live");
+  const repeats = Math.max(1, Number(opt("repeat") ?? 1));
+  const all: EvalCase[] = JSON.parse(readFileSync(opt("cases") ?? "evals/cases.json", "utf8"));
+  const cases = all.filter((c) => (!opt("case") || c.id === opt("case")) && (!opt("split") || c.split === opt("split")));
+  if (!cases.length) throw new Error("No eval cases match the filters.");
 
   const dataDir = await mkdtemp(path.join(tmpdir(), "mas-eval-"));
-  const cfg = loadConfig({ ...process.env, LLM_MODE: flag("live") ? "live" : "mock", DATA_DIR: dataDir, LOG_LEVEL: "warn", MAX_RUN_BUDGET_USD: "100" });
+  const cfg = loadConfig({ ...process.env, LLM_MODE: live ? "live" : "mock", DATA_DIR: dataDir, LOG_LEVEL: "warn", MAX_RUN_BUDGET_USD: "100" });
   const db = openDb(path.join(dataDir, "app.db"));
   db.prepare("INSERT INTO users (id, email, password_hash, created_at) VALUES ('eval-user', 'eval@local', 'x', ?)").run(new Date().toISOString());
   const store = new RunStore(db);
@@ -76,47 +88,93 @@ async function main() {
   const executionOn = cfg.execution === "docker" && (await docker.available());
   const sandbox: Sandbox = executionOn ? docker : new NoSandbox();
   const tracer = new Tracer(db, exportConfigFromEnv(process.env), "multi-agent-sdlc-eval");
-  const orch = new Orchestrator(cfg, store, await createProviders(cfg), sandbox, executionOn, tracer);
+  const providerFor = await createProviders(cfg);
+  const orch = new Orchestrator(cfg, store, providerFor, sandbox, executionOn, tracer);
+  const judgeModel = live ? process.env.JUDGE_MODEL || cfg.models.supervisor : "mock";
+  const useJudge = !flag("no-judge");
 
-  console.log(`Eval: ${selected.length} case(s), agents ${cfg.llmMode === "live" ? JSON.stringify(cfg.models) : "mock"}, execution ${executionOn ? "docker" : "off"}`);
-  const rows = [];
-  for (const c of selected) {
-    process.stdout.write(`- ${c.id}: running... `);
-    const started = orch.createRun("eval-user", c.idea, { budgetUsd: c.budgetUsd ?? cfg.defaultBudgetUsd });
-    const run = await waitDone(store, started.id);
-    const probes = run.deployment && !run.deployment.stoppedAt ? await Promise.all(c.probes.map((p) => probe(run.deployment!, p))) : c.probes.map((p) => ({ name: p.name, passed: false, detail: "not deployed" }));
-    const qaFiles = (await Workspace.forRun(dataDir, run.id).list()).filter((f) => f.path.startsWith("qa_tests/")).length;
-    const m = metricsFor(run, probes, qaFiles);
-    const s = score(m, cfg.maxReworkCycles);
-    if (run.deployment && !run.deployment.stoppedAt) await sandbox.stop(run.deployment.containerName);
-    console.log(`${run.status}, score ${s.total}/100, $${m.costUsd.toFixed(2)}, ${m.durationS}s`);
-    rows.push({ case: c.id, runId: run.id, score: s, metrics: m, probes, events: run.events.map((e) => e.message) });
+  const mode = live ? "live" : "harness (mock agents: measures the pipeline, not model quality)";
+  console.log(`Eval: ${cases.length} case(s) × ${repeats}, ${mode}, execution ${executionOn ? "docker" : "off"}, judge ${useJudge ? judgeModel : "off"}`);
+  if (live && useJudge && Object.values(cfg.models).includes(judgeModel)) console.log(`Note: the judge (${judgeModel}) is also one of the team's models. Set JUDGE_MODEL to a different model to avoid self-grading.`);
+
+  const perRun: { case: string; repeat: number; runId: string; metrics: RunMetrics; probes: ProbeResult[]; judge: JudgeResult | null }[] = [];
+  const summaries: CaseSummary[] = [];
+  for (const c of cases) {
+    const runs: RunMetrics[] = [];
+    for (let r = 1; r <= repeats; r++) {
+      process.stdout.write(`- ${c.id} [${c.split}] #${r}: `);
+      const started = orch.createRun("eval-user", c.idea, { budgetUsd: c.budgetUsd ?? cfg.defaultBudgetUsd });
+      const run = await waitDone(store, started.id);
+      const d = run.deployment && !run.deployment.stoppedAt ? run.deployment : null;
+      const probes = d ? await Promise.all(c.probes.map((p) => probe(d, p))) : c.probes.map((p) => ({ name: p.name, passed: false, detail: "not deployed" }));
+      const judge = useJudge ? await judgeRun({ run, criteria: c.criteria, dataDir, provider: providerFor(judgeModel), model: judgeModel }) : null;
+      if (judge && !live) judge.rubric = null; // the mock judge's grades are placeholders; don't report them
+      if (d) await sandbox.stop(d.containerName);
+      const qaFiles = (await Workspace.forRun(dataDir, run.id).list()).filter((f) => f.path.startsWith("qa_tests/")).length;
+      const m = metricsFor(run, probes, qaFiles, judge);
+      runs.push(m);
+      perRun.push({ case: c.id, repeat: r, runId: run.id, metrics: m, probes, judge });
+      console.log(`${run.status}, criteria ${m.criteriaPassed}/${m.criteriaTotal} pass (${m.criteriaUnclear} unclear), team $${m.costUsd.toFixed(2)}, judge $${m.judgeCostUsd.toFixed(2)}, ${m.durationS}s${judge?.error ? `, judge error: ${judge.error}` : ""}`);
+    }
+    summaries.push(summarizeCase(c, runs));
   }
   await tracer.shutdown();
 
-  const avg = Math.round(rows.reduce((a, r) => a + r.score.total, 0) / rows.length);
+  const regressions = opt("baseline") ? compareToBaseline(summaries, JSON.parse(readFileSync(opt("baseline")!, "utf8")).summaries, Number(opt("tolerance") ?? 0.1)) : [];
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   mkdirSync("evals/results", { recursive: true });
-  const meta = { at: new Date().toISOString(), mode: cfg.llmMode, models: cfg.llmMode === "live" ? cfg.models : "mock", execution: executionOn ? "docker" : "off", average: avg };
-  writeFileSync(`evals/results/${stamp}.json`, JSON.stringify({ ...meta, rows }, null, 2));
+  const meta = { at: new Date().toISOString(), mode: live ? "live" : "harness", models: live ? cfg.models : "mock", judge: useJudge ? judgeModel : null, execution: executionOn ? "docker" : "off", repeats };
+  writeFileSync(`evals/results/${stamp}.json`, JSON.stringify({ ...meta, summaries, regressions, runs: perRun }, null, 2));
+
+  const bySplit = (split: string) => summaries.filter((s) => s.split === split);
+  const splitLine = (split: string) => {
+    const ss = bySplit(split);
+    if (!ss.length) return null;
+    const judged = ss.filter((s) => s.criteriaPassRate.n);
+    const mean = judged.length ? judged.reduce((a, s) => a + s.criteriaPassRate.mean, 0) / judged.length : NaN;
+    return `| ${split} | ${ss.length} | ${pct(ss.reduce((a, s) => a + s.releaseRate, 0) / ss.length)} | ${pct(mean)} | $${(ss.reduce((a, s) => a + s.costUsd.mean, 0) / ss.length).toFixed(2)} |`;
+  };
   const md = [
     `# Eval ${meta.at}`,
-    `Mode: ${meta.mode} · models: ${JSON.stringify(meta.models)} · execution: ${meta.execution} · **average ${avg}/100**`,
     "",
-    "| Case | Status | Score | Probes | Tests green | Rework | Agent errors | Tool refusals | Supervisor refusals | Messages | Cost | Time |",
-    "|---|---|---|---|---|---|---|---|---|---|---|---|",
-    ...rows.map((r) => {
-      const m = r.metrics;
-      return `| ${r.case} | ${m.status} | ${r.score.total} | ${m.probesPassed}/${m.probesTotal} | ${m.finalTestsGreen ? "yes" : "no"} | ${m.reworkCycles} | ${m.agentErrors} | ${m.toolRefusals} | ${m.supervisorRefusals} | ${m.messages} | $${m.costUsd.toFixed(2)} | ${m.durationS}s |`;
+    live ? `Live run. Team models: ${JSON.stringify(cfg.models)}. Judge: ${meta.judge ?? "off"}.` : "**Harness check with mock agents.** These numbers show the pipeline, guardrails, sandbox and judge plumbing work. They say nothing about model quality, and hidden criteria are not graded (the mock judge marks them unclear).",
+    `Execution: ${meta.execution}. Repeats per case: ${repeats}.`,
+    "",
+    "## By split",
+    "| Split | Cases | Release rate | Hidden criteria passed (mean) | Team cost (mean) |",
+    "|---|---|---|---|---|",
+    ...["dev", "heldout", "adversarial"].map(splitLine).filter(Boolean),
+    "",
+    "## By case",
+    "| Case | Split | Release rate | Criteria passed (mean ± sd) | Rubric spec/tests/code/security | First-try gate pass PM/Eng/QA/SRE | Rework (mean) | Cost (mean) | Time (mean) |",
+    "|---|---|---|---|---|---|---|---|---|",
+    ...summaries.map((s) => {
+      const r = s.rubric;
+      const f = s.firstTryPass;
+      return `| ${s.case} | ${s.split} | ${pct(s.releaseRate)} | ${s.criteriaPassRate.n ? `${pct(s.criteriaPassRate.mean)} ± ${pct(s.criteriaPassRate.sd)}` : "–"} | ${r ? `${num(r.spec.mean)}/${num(r.tests.mean)}/${num(r.code.mean)}/${num(r.security.mean)}` : "–"} | ${pct(f.pm)}/${pct(f.engineer)}/${pct(f.qa)}/${pct(f.sre)} | ${num(s.reworkCycles.mean)} | $${s.costUsd.mean.toFixed(2)} | ${Math.round(s.durationS.mean)}s |`;
     }),
     "",
-    "Score parts per case: " + rows.map((r) => `${r.case} ${JSON.stringify(r.score.parts)}`).join("; "),
+    "## Hidden criteria, per run",
+    ...perRun.map((p) => `- **${p.case} #${p.repeat}** (${p.metrics.status}): ${p.judge ? p.judge.criteria.map((c) => `${c.id} ${c.verdict}`).join(", ") : "not judged"}${p.judge?.error ? ` · judge error: ${p.judge.error}` : ""}`),
+    "",
+    regressions.length ? `## Regressions vs baseline\n${regressions.map((r) => `- ${r.case}: ${r.metric} ${r.baseline} → ${r.current}`).join("\n")}` : opt("baseline") ? "## Regressions vs baseline\nNone." : "",
   ].join("\n");
   writeFileSync(`evals/results/${stamp}.md`, md + "\n");
-  console.log(`\nAverage ${avg}/100. Results: evals/results/${stamp}.md`);
+  console.log(`\nResults: evals/results/${stamp}.md`);
   db.close();
-  const min = opt("min");
-  if (min && avg < Number(min)) process.exit(1);
+
+  if (regressions.length) {
+    console.log(`${regressions.length} regression(s) vs baseline.`);
+    process.exit(1);
+  }
+  const minRelease = opt("min-release");
+  if (minRelease) {
+    const rate = summaries.reduce((a, s) => a + s.releaseRate, 0) / summaries.length;
+    if (rate < Number(minRelease)) {
+      console.log(`Release rate ${pct(rate)} is below ${pct(Number(minRelease))}.`);
+      process.exit(1);
+    }
+  }
 }
 
 main().catch((err) => {

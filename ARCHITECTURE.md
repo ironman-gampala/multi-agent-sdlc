@@ -49,7 +49,7 @@ flowchart LR
 | Execution | `src/workspace.ts`, `src/sandbox.ts` | Safe file writes; building, testing and deploying in Docker |
 | Storage | `src/db.ts`, `src/store.ts` | SQLite (users, sessions, runs), per-run workspaces on disk |
 | Observability | `src/tracing.ts` | Spans for runs, agents, model calls, tool calls and sandbox commands; optional OTLP export |
-| Evals | `src/evals.ts`, `scripts/eval.ts`, `evals/cases.json` | Run a fixed set of ideas end to end, probe the deployed apps, score each run |
+| Evals | `src/evals.ts`, `src/judge.ts`, `scripts/eval.ts`, `evals/` | Run cases end to end; a judge agent checks hidden criteria against the deployed app; metrics, variance and baselines |
 | Cross-cutting | `src/config.ts`, `src/cost.ts`, `src/logger.ts`, `src/redact.ts`, `src/report.ts` | Environment config, pricing and spend caps, JSON logs, secret redaction, Markdown run reports |
 
 ---
@@ -281,12 +281,13 @@ flowchart TB
 
 ---
 
-## 12. Evals (`src/evals.ts`, `scripts/eval.ts`)
+## 12. Evals (`src/evals.ts`, `src/judge.ts`, `scripts/eval.ts`)
 
-- **What runs:** each case in `evals/cases.json` (an idea, a budget, and HTTP probes) goes through the real orchestrator, with mock or live agents and real Docker when it's available. The deployed app is then probed, and the deployment is stopped.
-- **Scoring:** the score is computed from recorded facts only. Release counts 35 (20 if only simulated), probes 20, a green final QA run 15, rework efficiency 10, agent reliability (errors and refused tool calls) 10, complete handoff packets 5, and cost against budget 5.
-- **Output:** `evals/results/<timestamp>.md` and `.json`, with every metric per case. `--min N` exits non-zero when the average is below `N`, and CI runs the offline suite with `--min 80`.
-- **Not included:** no LLM-as-judge grading. Every point traces back to something that happened in the run.
+- **Dataset:** `evals/cases.json` has 8 cases in three splits: dev, held-out and adversarial (prompt injection inside the idea, impossible scope, a vague idea). Each case has hidden acceptance criteria (37 in total) that the team never sees, plus a few fixed HTTP probes.
+- **Run:** each case goes through the real orchestrator. Then a **judge agent** (its own model, `JUDGE_MODEL`) reads the spec, code and run facts, sends real HTTP requests to the deployment, and returns pass, fail or unclear per criterion, plus 1-5 grades for spec, tests, code and security. Its finish tool refuses any PASS without evidence it actually gathered (a request id, or a spec, file or run-facts read).
+- **Metrics:** release rate, hidden-criteria pass rate, rubric grades, first-try gate pass rate per stage, rework cycles, cost and time. All but the judge's verdicts and grades come straight from the run record.
+- **Variance and regressions:** `--repeat N` gives mean, sd, min and max per case. `--baseline` compares with an earlier result and exits non-zero on a regression.
+- **Harness mode vs live:** with mock agents the mock judge marks every criterion unclear, and the report says the numbers only show the machinery works. CI runs harness mode and only requires every case to release. Quality numbers need `--live`. See [evals/README.md](evals/README.md).
 
 ---
 
@@ -332,8 +333,8 @@ If the configured models need a key that is missing, the app starts with simulat
 - `npm test` runs unit and API tests on the mock provider and a fake sandbox that reads the real workspace files. The tests cover guardrail refusals, the no-fake-pass checks for each role, real parallelism, messages, rework limits, smoke-check rollback, the budget cap and resume, retryable and fatal model errors, manual approvals, restart recovery, auth, privacy between users, CSRF, SSE, and Gemini function calling (including thought-signature history).
 - The same suite also covers tracing (the span tree of a run, and OTLP export with Langfuse auth against a local receiver), eval scoring, secret redaction, banned code patterns, and an injection attempt that tries to talk QA into a PASS.
 - `npm run test:docker` is the real Docker end-to-end test. The agents build the app, a real failing QA test triggers rework, the fix passes, the container is deployed, and the test checks it over HTTP. It also checks the sandbox: the root filesystem is read-only, there is no network, the user is uid 1000, there are no API keys in the environment, and the deployment has its own admin token.
-- `npm run eval` is the eval suite (section 12).
-- CI (`.github/workflows/ci.yml`) runs the typecheck (app and scripts), both test suites, the eval suite with `--min 80`, and the image build.
+- `npm run eval` is the eval suite (section 12). CI runs it in harness mode with `--min-release 1`.
+- CI (`.github/workflows/ci.yml`) runs the typecheck (app and scripts), both test suites, the eval harness check, and the image build.
 
 ---
 

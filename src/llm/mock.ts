@@ -252,6 +252,19 @@ export const SCRIPTS: Record<string, Script> = {
   },
 };
 
+// The mock judge exercises the judge's tools but grades nothing: with simulated
+// agents there is no model quality to measure, so every criterion is "unclear".
+SCRIPTS.judge = function* (kickoff) {
+  const ids = [...kickoff.matchAll(/^(C\d+):/gm)].map((m) => m[1]);
+  yield call("read_spec");
+  yield call("run_facts");
+  yield call("http_request", { method: "GET", path: "/healthz", jsonBody: null, asAdmin: false });
+  yield call("finish", {
+    criteria: ids.map((id) => ({ id, verdict: "unclear", evidence: [], note: "Mock judge: harness check only, nothing graded." })),
+    rubric: { spec: 3, tests: 3, code: 3, security: 3, notes: "Mock judge: placeholder grades, not a quality signal." },
+  });
+};
+
 class MockConversation implements Conversation {
   private gen: Generator<Step, void, ToolResult[]> | null = null;
   private n = 0;

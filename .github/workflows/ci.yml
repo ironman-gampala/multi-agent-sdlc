@@ -19,6 +19,6 @@ jobs:
       - run: npm test
       - name: Real Docker end-to-end (build, test, deploy generated app)
         run: npm run test:docker
-      - name: Evals (offline agents, real Docker), fail below 80/100
-        run: npm run eval -- --min 80
+      - name: Eval harness check (mock agents, real Docker; every case must release)
+        run: npm run eval -- --min-release 1
       - run: docker build -t multi-agent-sdlc:ci .
