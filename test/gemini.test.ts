@@ -28,7 +28,7 @@ function fakeClient(reply: (params: any) => any) {
 test("config picks Gemini when GEMINI_API_KEY is set, Claude stays available", () => {
   assert.equal(cfg.provider, "gemini");
   assert.equal(cfg.llmMode, "live");
-  assert.equal(cfg.model, "gemini-3.8-flash");
+  assert.equal(cfg.model, "gemini-4-hydrogen");
   assert.equal(loadConfig({ GEMINI_API_KEY: "g", ANTHROPIC_API_KEY: "a" }).provider, "gemini");
   assert.equal(loadConfig({ GEMINI_API_KEY: "g", ANTHROPIC_API_KEY: "a", AGENT_PROVIDER: "claude" }).model, "claude-opus-5-5");
   assert.equal(loadConfig({ GEMINI_API_KEY: "g", GEMINI_MODEL: "gemini-4-carbon" }).model, "gemini-4-carbon");
@@ -62,7 +62,7 @@ test("a Gemini call sends the schema and returns validated output, usage and mod
   // 8k*0.75 + 2k*0.075 + 4k*3.75 per 1M = 0.006 + 0.00015 + 0.015
   assert.equal(costUsd(r.model!, r.usage!), 0.0212);
   const p = calls[0];
-  assert.equal(p.model, "gemini-3.8-flash");
+  assert.equal(p.model, "gemini-4-hydrogen");
   assert.equal(p.config.responseMimeType, "application/json");
   assert.ok(p.config.responseJsonSchema);
   assert.match(p.config.systemInstruction, /Product Manager agent/);

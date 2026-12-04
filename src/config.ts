@@ -89,7 +89,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     dataDir: env.DATA_DIR || "./data",
     llmMode: modeRaw,
     provider,
-    model: provider === "gemini" ? env.GEMINI_MODEL || "gemini-3.8-flash" : env.ANTHROPIC_MODEL || "claude-opus-5-5",
+    model: provider === "gemini" ? env.GEMINI_MODEL || "gemini-4-hydrogen" : env.ANTHROPIC_MODEL || "claude-opus-5-5",
     geminiThinkingLevel: (thinking || null) as Config["geminiThinkingLevel"],
     effort,
     execution,
