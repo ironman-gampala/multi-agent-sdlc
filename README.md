@@ -6,7 +6,7 @@ Give it a one-line product idea. It runs a Product Manager, an Engineer, QA and 
 
 ## How it works
 
-A supervisor agent decides which agent works next. Each agent works in a loop: it calls tools, reads the results, and calls its `finish` tool when it thinks it is done. The orchestrator checks that claim against real results before accepting it:
+The orchestration is a [LangGraph](https://langchain-ai.github.io/langgraphjs/) graph: a supervisor node decides which agent works next, and each agent is a node. Each agent works in a loop: it calls tools, reads the results, and calls its `finish` tool when it thinks it is done. The orchestrator checks that claim against real results before accepting it:
 
 - The **PM** writes the spec. It is accepted only if it has requirement ids and acceptance-criteria ids.
 - The **Engineer** writes files and runs `npm test` in Docker. It can only finish once its latest test run on the current code passed.
@@ -58,6 +58,8 @@ Settings come from environment variables. `.env` in the working directory is loa
 | `GEMINI_MODEL` | | If set, used for every role you leave empty |
 | `AGENT_PROVIDER` | `gemini`, or `claude` when only `ANTHROPIC_API_KEY` is set | Selects the provider for the defaults above |
 | `ANTHROPIC_MODEL` | `claude-opus-5-5` | Default for every role when the provider is `claude` |
+| `MODEL_SDK` | `native` | `native` calls Gemini and Claude through their own SDKs. `langchain` uses LangChain chat models (`@langchain/google-genai`, `@langchain/anthropic`) |
+| `JUDGE_MODEL` | the supervisor's model | Model for the eval judge |
 | `AGENT_EFFORT` | `high` | Claude only: `low`, `medium`, `high`, `xhigh` or `max` |
 | `GEMINI_THINKING_LEVEL` | model default | Gemini only: `low`, `medium` or `high` |
 | `LLM_MODE` | `live` if the configured models have keys, otherwise `mock` | `mock` forces the offline agents |
@@ -73,6 +75,7 @@ Settings come from environment variables. `.env` in the working directory is loa
 | `MAX_IDEA_CHARS` | `4000` | |
 | `MAX_REWORK_CYCLES` | `2` | Per gate |
 | `LOG_LEVEL` | `info` | Logs are JSON lines on stdout and stderr, with secrets redacted |
+| `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`, `LANGSMITH_ENDPOINT` | unset, `multi-agent-sdlc`, LangSmith cloud | Sends traces to LangSmith |
 | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST` | unset, unset, `https://cloud.langfuse.com` | Exports traces to Langfuse (its OpenTelemetry endpoint) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` | unset | Exports traces to any OTLP/HTTP collector instead |
 
@@ -95,7 +98,8 @@ The orchestrator writes the Dockerfile itself. Generated code lives in `DATA_DIR
 Each run records one trace: the run, the supervisor, each agent assignment, and inside those every model call, tool call and sandbox command (build, tests, deploy, smoke checks). Model calls carry the model, token counts, cost, stop reason and previews of input and output. Tool calls carry their arguments, result and whether a guardrail refused them.
 
 - **On the board:** open a run and click **Open trace** to see the span tree, or call `GET /api/runs/:id/trace`. Spans are stored in SQLite.
-- **External export:** set the Langfuse keys, or `OTEL_EXPORTER_OTLP_ENDPOINT`, to also send spans as OTLP/HTTP JSON. Model calls follow the OpenTelemetry GenAI attribute names, so Langfuse shows them as generations.
+- **LangSmith:** set `LANGSMITH_API_KEY` (a free key at https://smith.langchain.com). Each run is posted through the LangSmith SDK as a run tree (chain, llm and tool runs, with token usage) when the run finishes, pauses for approval, or fails. Evals go to `<project>-evals`.
+- **Langfuse or any OpenTelemetry backend:** set the Langfuse keys, or `OTEL_EXPORTER_OTLP_ENDPOINT`, to send spans as OTLP/HTTP JSON. Model calls follow the OpenTelemetry GenAI attribute names, so Langfuse shows them as generations.
 - **Redaction:** previews are clipped, and secrets are removed before anything is stored or exported.
 
 ## Evals
@@ -143,6 +147,7 @@ Mounting the Docker socket lets the app build and run generated code on the host
 
 ## Current status and limitations
 
+- **LangChain models are not the default yet:** `MODEL_SDK=langchain` is covered by tests with a scripted chat model, but has not been run against live Gemini or Claude. `native` stays the default until a live run confirms it.
 - **Live runs:** a live run on Gemini (`gemini-4-hydrogen`) produced, tested and deployed the ecommerce example before the multi-agent rewrite. The current multi-agent version, tracing and evals have been verified end to end with the offline agents and real Docker, but not yet with a live model. Langfuse export is tested against a local OTLP receiver, not against a real Langfuse project.
 - **Single machine:** SQLite and the local Docker daemon tie the app to one host. Deployed apps run on that host only, so there is no public hosting step.
 - **Parallel work:** only the Engineer and QA prep run in parallel.
@@ -156,14 +161,16 @@ Mounting the Docker socket lets the app build and run generated code on the host
 src/
   server.ts          startup, .env loading, wiring
   app.ts, auth.ts    HTTP API, SSE, accounts
-  orchestrator.ts    supervisor loop, guardrails, gates, budget, approvals, resume
+  orchestrator.ts    runs, guardrails, gates, budget, approvals, resume
+  graph.ts           the LangGraph graph: supervisor and agent nodes, parallel fan-out
   agents/            agent loop, per-role tools, prompts
-  llm/               Gemini, Claude and mock providers (tool calling)
+  llm/               model providers: native Gemini and Claude SDKs, LangChain chat models, mock
   sandbox.ts         Docker build, test, deploy, smoke checks
   workspace.ts       safe file writes for generated code
   store.ts, db.ts    SQLite storage
   cost.ts, report.ts pricing, Markdown run reports
   tracing.ts         spans in SQLite, OTLP/Langfuse export
+  langsmith.ts       LangSmith export
   evals.ts, judge.ts eval metrics, judge agent
   redact.ts          secret redaction
 scripts/eval.ts      eval runner

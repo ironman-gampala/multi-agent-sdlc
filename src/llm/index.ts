@@ -8,6 +8,11 @@ export async function createProviders(cfg: Config): Promise<(model: string) => L
     const mock = new MockProvider(150);
     return () => mock;
   }
+  if (cfg.modelSdk === "langchain") {
+    const { LangChainProvider } = await import("./langchain.js");
+    const lc = new LangChainProvider();
+    return () => lc;
+  }
   const cache = new Map<string, LlmProvider>();
   const needed = new Set(Object.values(cfg.models).map(providerOf));
   if (needed.has("gemini")) {
