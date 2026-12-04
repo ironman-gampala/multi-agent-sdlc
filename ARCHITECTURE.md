@@ -251,6 +251,13 @@ erDiagram
 
 ---
 
+## 10a. Tracing, evals and security
+
+- **Tracing** (`src/tracing.ts`). Every run is one trace with nested spans: `run`, then `supervisor`, then `agent`, then `llm`, `tool` and `exec`. A wrapper around each `Conversation` records every model call. The agent loop times every tool call. `RoleContext.exec` records every sandbox command. Spans are stored in the `spans` table (migration v2), shown on the board, and optionally exported as OTLP/HTTP JSON (Langfuse via `/api/public/otel/v1/traces`, or any collector). Attribute values are clipped and redacted first.
+- **Evals** (`src/evals.ts`, `scripts/eval.ts`). The suite runs each case through the real orchestrator, probes the deployed app, and scores the run from recorded facts: release, probes, final QA run, rework, agent errors and refusals, handoffs and cost. Nothing in the score comes from a model's opinion.
+- **Security.** Gates are enforced in code, so a prompt injection can't make an agent's claim count. Each role has only the tools it needs. Secrets are redacted (`src/redact.ts`) in logs, traces and sandbox output, and never reach the sandbox. Containers have a read-only root, no capabilities, a non-root user, resource limits, and no network for tests. Generated apps must protect admin endpoints with a per-deployment `ADMIN_TOKEN` and may not use `child_process`, `eval`, `Function` or `vm` (checked by the Engineer's finish).
+- **Structured output.** Every decision an agent makes (verdict, release status, findings, handoff packet, gate checklist) arrives as tool-call arguments that are validated against a Zod schema. Invalid arguments go back to the model as a tool error, and it retries. No model decision is parsed from free text, so a separate JSON response mode isn't needed.
+
 ## 11. Configuration
 
 All configuration comes from environment variables. `.env` is loaded at startup, and real environment variables override it. See [.env.example](.env.example).
@@ -262,6 +269,7 @@ All configuration comes from environment variables. `.env` is loaded at startup,
 | Cost | `DEFAULT_RUN_BUDGET_USD`, `MAX_RUN_BUDGET_USD` |
 | Execution | `EXECUTION` (`docker` or `off`), `ALLOWED_DEPENDENCIES` |
 | Server | `PORT`, `DATA_DIR`, `ALLOW_SIGNUP`, `SECURE_COOKIES`, `MAX_CONCURRENT_RUNS`, `MAX_IDEA_CHARS`, `MAX_REWORK_CYCLES`, `LOG_LEVEL` |
+| Tracing | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` |
 
 If the configured models need a key that is missing, the app starts with simulated agents. With `LLM_MODE=live` set, it refuses to start instead.
 

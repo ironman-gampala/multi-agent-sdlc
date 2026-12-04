@@ -376,6 +376,7 @@ export function sreTools(c: RoleContext, onDeployed: (d: import("../types.js").D
         jsonBody: z.string().nullable(),
         expectStatus: z.number().int(),
         expectBodyContains: z.string().nullable(),
+        asAdmin: z.boolean().describe("Send the deployment's admin token (for admin endpoints)"),
       }),
       run: async (check) => {
         if (!c.executionOn) return { simulated: true };

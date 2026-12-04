@@ -4,6 +4,7 @@ import path from "node:path";
 import { loadConfig, type Config } from "../src/config.js";
 import { openDb, type DB } from "../src/db.js";
 import { Orchestrator } from "../src/orchestrator.js";
+import { Tracer } from "../src/tracing.js";
 import type { LlmProvider } from "../src/llm/types.js";
 import { MockProvider } from "../src/llm/mock.js";
 import { RunStore } from "../src/store.js";
@@ -69,7 +70,7 @@ export async function setup(provider: LlmProvider = new MockProvider(0), over: P
   const db = opts.db ?? openDb(":memory:");
   const store = new RunStore(db);
   const sandbox = opts.sandbox ?? new FakeSandbox();
-  const pipeline = new Orchestrator(cfg, store, () => provider, sandbox, opts.executionOn ?? true);
+  const pipeline = new Orchestrator(cfg, store, () => provider, sandbox, opts.executionOn ?? true, new Tracer(db));
   const userId = addUser(db, `u${Math.random().toString(36).slice(2, 8)}@example.com`);
   return { cfg, store, dir, db, sandbox: sandbox as FakeSandbox, pipeline, userId };
 }

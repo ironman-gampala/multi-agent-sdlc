@@ -94,6 +94,16 @@ export function createApp(cfg: Config, store: RunStore, pipeline: Orchestrator, 
     }
     next();
   });
+  app.use("/api", (_req, res, next) => {
+    res.setHeader("Cache-Control", "no-store");
+    next();
+  });
+  if (cfg.secureCookies) {
+    app.use((_req, res, next) => {
+      res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+      next();
+    });
+  }
   app.use("/api", express.json({ limit: "256kb" }));
   app.use("/api", auth.middleware);
 
@@ -182,6 +192,11 @@ export function createApp(cfg: Config, store: RunStore, pipeline: Orchestrator, 
     if (!run) return;
     res.type("text/markdown").setHeader("Content-Disposition", `inline; filename="run-${run.id}.md"`);
     res.send(runToMarkdown(run));
+  });
+
+  app.get("/api/runs/:id/trace", (req, res) => {
+    const run = own(req, res);
+    if (run) res.json({ spans: pipeline.tracer.list(run.id), exporting: pipeline.tracer.exporting });
   });
 
   app.get("/api/runs/:id/files", wrap(async (req, res) => {

@@ -51,6 +51,10 @@ function createApp() {
       res.end(JSON.stringify(body));
     };
     if (req.method === "GET" && req.url === "/healthz") return send(200, { ok: true });
+    if (req.method === "GET" && req.url === "/") {
+      res.writeHead(200, { "Content-Type": "text/html" });
+      return res.end("<!doctype html><title>Mini shop</title><h1>Mini shop</h1>");
+    }
     if (req.method === "GET" && req.url === "/api/products") return send(200, { products });
     if (req.method === "POST" && req.url === "/api/cart") {
       let raw = "";
@@ -231,8 +235,8 @@ export const SCRIPTS: Record<string, Script> = {
       yield call("finish", { releaseStatus: "BLOCKED_RETURN_TO_ENGINEER", releasePlanMarkdown: "> **[Simulated]** Deployment unhealthy.", findings: [{ category: "reliability", title: "Container failed its health check", requiredFix: "Make GET /healthz return 200." }], gateChecklist: gate("Healthy deployment", "fail"), handoff: handoff("Stage 4: SRE", "Engineer: fix startup") });
       return;
     }
-    const s1 = res(yield call("smoke_check", { name: "Catalog loads", method: "GET", path: "/api/products", jsonBody: null, expectStatus: 200, expectBodyContains: "Mug" }));
-    const s2 = res(yield call("smoke_check", { name: "Add to cart", method: "POST", path: "/api/cart", jsonBody: '{"productId":"p2","quantity":1}', expectStatus: 201, expectBodyContains: "total" }));
+    const s1 = res(yield call("smoke_check", { name: "Catalog loads", method: "GET", path: "/api/products", jsonBody: null, expectStatus: 200, expectBodyContains: "Mug", asAdmin: false }));
+    const s2 = res(yield call("smoke_check", { name: "Add to cart", method: "POST", path: "/api/cart", jsonBody: '{"productId":"p2","quantity":1}', expectStatus: 201, expectBodyContains: "total", asAdmin: false }));
     if (s1?.passed === false || s2?.passed === false) {
       yield call("rollback", { reason: "Smoke checks failed on the new container." });
       yield call("finish", { releaseStatus: "BLOCKED_RETURN_TO_ENGINEER", releasePlanMarkdown: "> **[Simulated]** Smoke checks failed; rolled back.", findings: [{ category: "reliability", title: "Smoke checks fail on the live container", requiredFix: "Fix the failing endpoints." }], gateChecklist: gate("Smoke checks pass", "fail"), handoff: handoff("Stage 4: SRE", "Engineer: fix the endpoints") });

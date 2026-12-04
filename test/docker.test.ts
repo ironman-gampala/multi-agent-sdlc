@@ -18,6 +18,12 @@ test("real Docker: agents build, test, rework on a real failing test, deploy, se
     const failing = qa1.exec.find((e) => e.label.startsWith("QA tests"))!;
     assert.equal(failing.passed, false);
     assert.match(failing.output, /quantity 0/);
+    // The sandbox is locked down: read-only root filesystem, no network, no capabilities, no secrets in env.
+    const probe = await sandbox.test(done.deployment!.image, "probe", "touch /app/x 2>&1; wget -q -T 3 -O- http://example.com 2>&1; id -u; env | grep -ciE 'GEMINI|ANTHROPIC' ; echo end");
+    assert.match(probe.output, /Read-only file system/);
+    assert.match(probe.output, /bad address|Network is unreachable|unknown host|resolve/i);
+    assert.match(probe.output, /\n1000\n0\n/, "runs as uid 1000 with no API keys in its environment");
+    assert.ok(done.deployment!.adminToken && done.deployment!.adminToken.length >= 24, "each deployment gets its own admin token");
     const res = await fetch(`${done.deployment!.url}/api/products`);
     assert.equal(res.status, 200);
     assert.match(await res.text(), /Ceramic Mug/);
