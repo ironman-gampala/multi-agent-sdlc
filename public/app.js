@@ -2,9 +2,9 @@
   const $ = (id) => document.getElementById(id);
   const esc = (s) => window.escapeHtml(String(s ?? ""));
   const runs = new Map();
-  let cfg = { maxIdeaChars: 4000 };
-  let token = null;
-  try { token = localStorage.getItem("wo_token"); } catch {}
+  let cfg = { maxIdeaChars: 4000, defaultBudgetUsd: 5, maxBudgetUsd: 25 };
+  let es = null;
+  let drawerView = null; // { kind: "task" | "run", runId, taskId }
 
   const COLUMNS = [
     { id: "idea", title: "Ideas" },
@@ -14,48 +14,88 @@
     { id: "sre", title: "4 · SRE" },
     { id: "done", title: "Released / Blocked" },
   ];
+  const STAGE_NAME = { pm: "Product Manager", engineer: "Engineer", qa: "QA", sre: "SRE" };
   const RUN_STATUS = {
     queued: ["Queued", "muted"],
     running: ["Running", "info"],
+    awaiting_approval: ["Needs your approval", "warn"],
+    deployed: ["DEPLOYED", "ok"],
     deployed_simulated: ["DEPLOYED (Simulated)", "ok"],
-    ready_for_deploy: ["READY FOR DEPLOY", "ok"],
     blocked: ["BLOCKED", "bad"],
     failed: ["FAILED", "bad"],
     interrupted: ["INTERRUPTED", "warn"],
   };
   const TASK_STATUS = {
-    queued: ["Queued", "muted"],
     running: ["Working…", "info"],
+    awaiting_approval: ["Needs your approval", "warn"],
     passed: ["Gate passed", "ok"],
     rejected: ["Sent back", "warn"],
     error: ["Error", "bad"],
   };
+  const money = (n) => `$${Number(n || 0).toFixed(2)}`;
 
   async function api(path, opts = {}) {
-    const headers = { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) };
-    const res = await fetch(path, { ...opts, headers });
-    if (res.status === 401) {
-      const t = prompt("This board needs an access token (APP_TOKEN):");
-      if (t) {
-        token = t;
-        try { localStorage.setItem("wo_token", t); } catch {}
-        return api(path, opts);
-      }
+    const res = await fetch(path, { ...opts, headers: { "Content-Type": "application/json", ...(opts.headers || {}) }, credentials: "same-origin" });
+    const body = res.headers.get("content-type")?.includes("json") ? await res.json().catch(() => ({})) : await res.text();
+    if (res.status === 401 && !path.startsWith("/api/auth")) {
+      showAuth();
+      throw new Error("Please sign in.");
     }
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
+    if (!res.ok) throw new Error((body && body.error) || `Request failed (${res.status})`);
     return body;
   }
+  const post = (path, data) => api(path, { method: "POST", body: JSON.stringify(data || {}) });
 
   function shortIdea(s, n = 70) {
     const one = String(s).replace(/\s+/g, " ").trim();
     return one.length > n ? one.slice(0, n - 1) + "…" : one;
   }
+  const pill = ([label, tone]) => `<span class="pill ${tone}">${esc(label)}</span>`;
 
-  function pill([label, tone]) {
-    return `<span class="pill ${tone}">${esc(label)}</span>`;
+  // ---------------- auth ----------------
+  let signupMode = false;
+  function setAuthMode(signup, open) {
+    signupMode = signup;
+    $("auth-title").textContent = signup ? "Create your account" : "Sign in";
+    $("auth-submit").textContent = signup ? "Create account" : "Sign in";
+    $("password").autocomplete = signup ? "new-password" : "current-password";
+    $("auth-switch").innerHTML = signup
+      ? `Already have an account? <a href="#" id="to-login">Sign in</a>`
+      : open ? `New here? <a href="#" id="to-signup">Create an account</a>` : "";
   }
+  function showAuth(open) {
+    if (es) es.close();
+    $("app").hidden = true;
+    $("logout").hidden = $("who").hidden = $("mode").hidden = true;
+    $("auth").hidden = false;
+    if (open !== undefined) setAuthMode(signupMode && open, open);
+    $("email").focus();
+  }
+  $("auth").addEventListener("click", (e) => {
+    if (e.target.id === "to-signup") { e.preventDefault(); setAuthMode(true, true); }
+    if (e.target.id === "to-login") { e.preventDefault(); setAuthMode(false, true); }
+  });
+  $("auth-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("auth-error").hidden = true;
+    try {
+      const { user } = await post(signupMode ? "/api/auth/signup" : "/api/auth/login", { email: $("email").value, password: $("password").value });
+      $("password").value = "";
+      startApp(user);
+    } catch (ex) {
+      $("auth-error").textContent = ex.message;
+      $("auth-error").hidden = false;
+    }
+  });
+  $("logout").addEventListener("click", async () => {
+    await post("/api/auth/logout").catch(() => {});
+    runs.clear();
+    const me = await api("/api/auth/me");
+    setAuthMode(false, me.signupOpen);
+    showAuth(me.signupOpen);
+  });
 
+  // ---------------- board ----------------
   function render() {
     const filter = $("run-filter").value;
     const list = [...runs.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -64,23 +104,26 @@
 
     for (const r of shown) {
       const title = esc(shortIdea(r.idea));
+      const budget = `<span class="muted">${money(r.costUsd)} / ${money(r.budgetUsd)}</span>`;
       cols.idea.push(`<button class="card run" data-run="${r.id}">
         <div class="card-title">${title}</div>
-        <div class="card-meta">${pill(RUN_STATUS[r.status] || [r.status, "muted"])} <span class="muted">${r.mode === "mock" ? "Simulated" : esc(r.model)}</span></div>
+        <div class="card-meta">${pill(RUN_STATUS[r.status] || [r.status, "muted"])} ${budget}</div>
+        <meter class="meter" min="0" max="${r.budgetUsd}" high="${r.budgetUsd * 0.8}" value="${Math.min(r.costUsd, r.budgetUsd)}" aria-label="Budget used"></meter>
         ${r.lastEvent ? `<div class="card-note">${esc(r.lastEvent.message)}</div>` : ""}
       </button>`);
       for (const t of r.tasks) {
-        const extra = t.verdict ? ` · ${t.verdict}` : t.releaseStatus ? ` · ${t.releaseStatus.replace(/_/g, " ")}` : "";
+        const extra = [t.verdict, t.execPassed + t.execFailed ? `${t.execPassed}✓ ${t.execFailed}✗ runs` : null, t.costUsd ? money(t.costUsd) : null].filter(Boolean).join(" · ");
         cols[t.stage].push(`<button class="card task ${t.status}" data-run="${r.id}" data-task="${t.id}">
           <div class="card-title">${title}</div>
-          <div class="card-meta">${pill(TASK_STATUS[t.status] || [t.status, "muted"])} <span class="muted">Attempt ${t.attempt}${esc(extra)}</span></div>
+          <div class="card-meta">${pill(TASK_STATUS[t.status] || [t.status, "muted"])} <span class="muted">#${t.attempt}${extra ? " · " + esc(extra) : ""}</span></div>
           <div class="card-note">${esc(t.error || t.reason)}${t.simulated ? " <em>[Simulated]</em>" : ""}</div>
         </button>`);
       }
-      if (!["queued", "running"].includes(r.status)) {
+      if (!["queued", "running", "awaiting_approval"].includes(r.status)) {
+        const live = r.deployment && !r.deployment.stoppedAt;
         cols.done.push(`<button class="card run outcome" data-run="${r.id}">
           <div class="card-title">${title}</div>
-          <div class="card-meta">${pill(RUN_STATUS[r.status] || [r.status, "muted"])}</div>
+          <div class="card-meta">${pill(RUN_STATUS[r.status] || [r.status, "muted"])} ${live ? `<span class="live">● live</span>` : ""}</div>
           <div class="card-note">${esc(r.finalSummary || "")}</div>
         </button>`);
       }
@@ -96,7 +139,6 @@
     sel.innerHTML = `<option value="">All runs</option>` + list.slice().reverse().map((r) => `<option value="${r.id}">${esc(shortIdea(r.idea, 50))}</option>`).join("");
     sel.value = runs.has(current) ? current : "";
   }
-
   let renderQueued = false;
   function scheduleRender() {
     if (renderQueued) return;
@@ -104,76 +146,151 @@
     requestAnimationFrame(() => { renderQueued = false; render(); });
   }
 
-  // ---- detail drawer ----
+  // ---------------- drawer ----------------
   function openDrawer(title, html) {
     $("drawer-title").textContent = title;
     $("drawer-body").innerHTML = html;
     $("drawer").hidden = false;
-    $("drawer-close").focus();
   }
-  function closeDrawer() { $("drawer").hidden = true; }
+  function closeDrawer() { $("drawer").hidden = true; drawerView = null; }
 
   function handoffHtml(h) {
     const ul = (xs) => xs && xs.length ? `<ul>${xs.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : `<p class="muted">None</p>`;
-    return `<div class="handoff"><h3>Handoff Packet</h3>
-      <dl>
-        <dt>Stage Completed</dt><dd>${esc(h.stageCompleted)}</dd>
-        <dt>Key Artifacts / Decisions</dt><dd>${ul(h.keyArtifactsDecisions)}</dd>
-        <dt>Assumptions &amp; Constraints</dt><dd>${ul(h.assumptionsConstraints)}</dd>
-        <dt>Open Risks or Edge Cases</dt><dd>${ul(h.openRisksEdgeCases)}</dd>
-        <dt>Next Owner &amp; Required Action</dt><dd>${esc(h.nextOwnerRequiredAction)}</dd>
-      </dl></div>`;
+    return `<div class="handoff"><h3>Handoff Packet</h3><dl>
+      <dt>Stage Completed</dt><dd>${esc(h.stageCompleted)}</dd>
+      <dt>Key Artifacts / Decisions</dt><dd>${ul(h.keyArtifactsDecisions)}</dd>
+      <dt>Assumptions &amp; Constraints</dt><dd>${ul(h.assumptionsConstraints)}</dd>
+      <dt>Open Risks or Edge Cases</dt><dd>${ul(h.openRisksEdgeCases)}</dd>
+      <dt>Next Owner &amp; Required Action</dt><dd>${esc(h.nextOwnerRequiredAction)}</dd>
+    </dl></div>`;
+  }
+
+  function execHtml(list) {
+    if (!list.length) return "";
+    return `<h3>Real execution</h3>${list.map((e) => `<details class="exec ${e.passed ? "ok" : "bad"}">
+      <summary>${e.passed ? "✅" : "❌"} ${esc(e.label)} <span class="muted">${(e.durationMs / 1000).toFixed(1)} s</span></summary>
+      <pre><code>$ ${esc(e.command)}\n${esc(e.output)}</code></pre></details>`).join("")}`;
+  }
+
+  function approvalHtml(run, t) {
+    if (t.status !== "awaiting_approval") return "";
+    return `<div class="approval">
+      <h3>Your decision</h3>
+      <p class="muted">The ${esc(STAGE_NAME[t.stage])} gate passed. Approve to hand off, send it back with a note, or edit the artifact before approving.</p>
+      <textarea id="decision-note" rows="2" placeholder="Note (required to send back)"></textarea>
+      <div class="row">
+        <button data-act="approve">Approve</button>
+        <button class="ghost" data-act="send_back">Send back</button>
+        <button class="ghost" data-act="edit-open">Edit artifact</button>
+      </div>
+      <div id="edit-box" hidden>
+        <textarea id="edit-md" rows="14">${esc(t.output ? t.output.artifactMarkdown : "")}</textarea>
+        <div class="row"><button data-act="edit">Save edit and approve</button></div>
+      </div>
+      <p id="decision-error" class="error" hidden></p>
+    </div>`;
   }
 
   async function showTask(runId, taskId) {
-    openDrawer("Loading…", "");
+    drawerView = { kind: "task", runId, taskId };
     const { run } = await api(`/api/runs/${runId}`);
     const t = run.tasks.find((x) => x.id === taskId);
     if (!t) return openDrawer("Not found", "");
-    const stageName = { pm: "Product Manager", engineer: "Engineer", qa: "QA", sre: "SRE" }[t.stage];
-    let html = `<p>${pill(TASK_STATUS[t.status])} <span class="muted">Attempt ${t.attempt} · ${esc(t.reason)}${t.usage ? ` · ${t.usage.inputTokens + t.usage.outputTokens} tokens` : ""}</span></p>`;
+    const usage = t.usage ? `${(t.usage.inputTokens + t.usage.outputTokens + t.usage.cacheReadTokens + t.usage.cacheWriteTokens).toLocaleString()} tokens · ${money(t.costUsd)}` : t.simulated ? "[Simulated]" : "";
+    let html = `<p>${pill(TASK_STATUS[t.status] || [t.status, "muted"])} <span class="muted">Attempt ${t.attempt} · ${esc(t.reason)}${usage ? ` · ${esc(usage)}` : ""}${t.model ? ` · ${esc(t.model)}` : ""}</span></p>`;
+    if (t.userNote) html += `<p class="note">${esc(t.userNote)}</p>`;
     if (t.error) html += `<p class="error">${esc(t.error)}</p>`;
+    html += approvalHtml(run, t);
+    html += execHtml(t.exec);
     if (t.output) {
       const o = t.output;
-      if (o.verdict) html += `<p><strong>Gate verdict:</strong> ${o.verdict === "PASS" ? "PASS" : "REJECT (Return to Engineer)"}</p>`;
-      if (o.releaseStatus) html += `<p><strong>Release status:</strong> ${esc(o.releaseStatus.replace(/_/g, " "))}</p>`;
+      if (o.releaseStatus) html += `<p><strong>Agent release status:</strong> ${esc(o.releaseStatus.replace(/_/g, " "))}</p>`;
       if (o.findings && o.findings.length) {
         html += `<h3>Findings</h3><ul>${o.findings.map((f) => `<li><strong>${esc(f.severity || f.category)}</strong>: ${esc(f.title)}${f.reproductionSteps ? `<br><span class="muted">Repro: ${esc(f.reproductionSteps)}</span>` : ""}<br><span class="muted">Fix: ${esc(f.requiredFix)}</span></li>`).join("")}</ul>`;
       }
-      html += `<h3>Exit gate</h3><ul class="gate">${o.gateChecklist.map((c) => `<li class="${c.status}"><span class="pill ${c.status === "pass" ? "ok" : c.status === "fail" ? "bad" : "warn"}">${esc(c.status)}</span> ${esc(c.item)} <span class="muted">${esc(c.note)}</span></li>`).join("")}</ul>`;
+      const files = o.files || o.testFiles;
+      if (files && files.length) html += `<h3>Files written</h3><ul class="files">${files.map((f) => `<li><a href="#" data-file="${esc(f.path)}" data-run="${run.id}">${esc(f.path)}</a></li>`).join("")}</ul>`;
+      html += `<h3>Exit gate</h3><ul class="gate">${o.gateChecklist.map((c) => `<li><span class="pill ${c.status === "pass" ? "ok" : c.status === "fail" ? "bad" : "warn"}">${esc(c.status)}</span> ${esc(c.item)} <span class="muted">${esc(c.note)}</span></li>`).join("")}</ul>`;
       html += handoffHtml(o.handoff);
       html += `<h3>Artifact</h3><article class="md">${window.renderMarkdown(o.artifactMarkdown)}</article>`;
     }
-    openDrawer(`${stageName}: ${shortIdea(run.idea, 50)}`, html);
+    openDrawer(`${STAGE_NAME[t.stage]}: ${shortIdea(run.idea, 50)}`, html);
   }
 
   async function showRun(runId) {
-    openDrawer("Loading…", "");
-    const { run } = await api(`/api/runs/${runId}`);
-    const q = token ? `?token=${encodeURIComponent(token)}` : "";
-    let html = `<p>${pill(RUN_STATUS[run.status])} <span class="muted">${run.mode === "mock" ? "Simulated agents" : esc(run.model)}</span></p>
-      <h3>Idea</h3><p>${esc(run.idea)}</p>`;
+    drawerView = { kind: "run", runId };
+    const [{ run }, { files }] = await Promise.all([api(`/api/runs/${runId}`), api(`/api/runs/${runId}/files`)]);
+    const d = run.deployment;
+    let html = `<p>${pill(RUN_STATUS[run.status] || [run.status, "muted"])} <span class="muted">${run.mode === "mock" ? "Simulated agents" : esc(run.model)} · execution ${run.execution === "docker" ? "real (Docker)" : "off"} · ${run.approvalMode === "manual" ? "you approve each stage" : "automatic"}</span></p>
+      <p><strong>Spend:</strong> ${money(run.costUsd)} of ${money(run.budgetUsd)}</p>
+      <meter class="meter big" min="0" max="${run.budgetUsd}" high="${run.budgetUsd * 0.8}" value="${Math.min(run.costUsd, run.budgetUsd)}" aria-label="Budget used"></meter>`;
+    if (d) {
+      html += d.stoppedAt
+        ? `<p class="muted">Deployment ${esc(d.containerName)} stopped.</p>`
+        : `<div class="deploy"><strong>Live app:</strong> <a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.url)}</a> <span class="muted">(container ${esc(d.containerName)})</span> <button class="ghost danger-text" data-act="stop-deploy">Stop</button></div>`;
+    }
+    const actions = [];
+    if (["queued", "running", "awaiting_approval"].includes(run.status)) actions.push(`<button class="danger" data-act="cancel">Cancel run</button>`);
+    if (["interrupted", "failed", "blocked"].includes(run.status) && run.state.next) {
+      actions.push(`<label class="inline">Add budget $ <input type="number" id="extra-budget" min="0" step="0.5" value="${run.costUsd >= run.budgetUsd ? 2 : 0}"></label> <button data-act="resume">Resume at ${esc(STAGE_NAME[run.state.next])}</button>`);
+    }
+    if (actions.length) html += `<div class="row">${actions.join(" ")}</div><p id="run-error" class="error" hidden></p>`;
+    html += `<h3>Idea</h3><p>${esc(run.idea)}</p>`;
     if (run.finalSummary) html += `<h3>Final summary</h3><p>${esc(run.finalSummary)}</p>`;
-    html += `<p><a href="/api/runs/${run.id}/report.md${q}" target="_blank" rel="noopener">Open full report (Markdown)</a></p>`;
-    if (["queued", "running"].includes(run.status)) html += `<p><button id="cancel-run" class="danger" data-run="${run.id}">Cancel run</button></p>`;
+    html += `<p><a href="/api/runs/${run.id}/report.md" target="_blank" rel="noopener">Open full report (Markdown)</a></p>`;
+    if (files.length) html += `<h3>Project files (${files.length})</h3><ul class="files">${files.map((f) => `<li><a href="#" data-file="${esc(f.path)}" data-run="${run.id}">${esc(f.path)}</a> <span class="muted">${(f.size / 1024).toFixed(1)} KB</span></li>`).join("")}</ul>`;
     html += `<h3>Timeline</h3><ol class="timeline">${run.events.map((e) => `<li class="${e.kind}"><span class="muted">${new Date(e.at).toLocaleTimeString()}</span> ${esc(e.message)}</li>`).join("")}</ol>`;
     openDrawer(shortIdea(run.idea, 60), html);
   }
 
-  // ---- events ----
+  async function showFile(runId, p) {
+    const text = await api(`/api/runs/${runId}/file?path=${encodeURIComponent(p)}`);
+    const back = drawerView;
+    openDrawer(p, `<p><a href="#" id="file-back">← Back</a></p><pre class="file"><code>${esc(text)}</code></pre>`);
+    drawerView = back;
+  }
+
+  function refreshDrawer() {
+    if (!drawerView || $("drawer").hidden) return;
+    if (document.activeElement && ["TEXTAREA", "INPUT"].includes(document.activeElement.tagName) && $("drawer").contains(document.activeElement)) return;
+    const p = drawerView.kind === "task" ? showTask(drawerView.runId, drawerView.taskId) : showRun(drawerView.runId);
+    p.catch(() => {});
+  }
+
+  const fail = (id, ex) => { const el = $(id); if (el) { el.textContent = ex.message; el.hidden = false; } };
+
   $("board").addEventListener("click", (e) => {
     const card = e.target.closest(".card");
     if (!card) return;
+    openDrawer("Loading…", "");
     const p = card.dataset.task ? showTask(card.dataset.run, card.dataset.task) : showRun(card.dataset.run);
     p.catch((err) => openDrawer("Error", `<p class="error">${esc(err.message)}</p>`));
   });
+
   $("drawer").addEventListener("click", async (e) => {
-    if (e.target.id === "drawer") closeDrawer();
-    if (e.target.id === "cancel-run") {
-      await api(`/api/runs/${e.target.dataset.run}/cancel`, { method: "POST" }).catch(() => {});
-      closeDrawer();
+    if (e.target.id === "drawer") return closeDrawer();
+    if (e.target.id === "file-back") { e.preventDefault(); return refreshDrawerForce(); }
+    const file = e.target.closest("[data-file]");
+    if (file) { e.preventDefault(); return showFile(file.dataset.run, file.dataset.file).catch(() => {}); }
+    const act = e.target.dataset.act;
+    if (!act || !drawerView) return;
+    const runId = drawerView.runId;
+    try {
+      if (act === "edit-open") { $("edit-box").hidden = false; return; }
+      if (act === "approve" || act === "send_back") await post(`/api/runs/${runId}/decision`, { action: act, note: $("decision-note").value });
+      if (act === "edit") await post(`/api/runs/${runId}/decision`, { action: "edit", artifactMarkdown: $("edit-md").value, note: $("decision-note").value });
+      if (act === "cancel") await post(`/api/runs/${runId}/cancel`);
+      if (act === "resume") await post(`/api/runs/${runId}/resume`, { extraBudgetUsd: Number($("extra-budget").value || 0) });
+      if (act === "stop-deploy") await post(`/api/runs/${runId}/deployment/stop`);
+      refreshDrawerForce();
+    } catch (ex) {
+      fail(["approve", "send_back", "edit"].includes(act) ? "decision-error" : "run-error", ex);
     }
   });
+  function refreshDrawerForce() {
+    if (!drawerView) return;
+    (drawerView.kind === "task" ? showTask(drawerView.runId, drawerView.taskId) : showRun(drawerView.runId)).catch(() => {});
+  }
   $("drawer-close").addEventListener("click", closeDrawer);
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
   $("run-filter").addEventListener("change", render);
@@ -184,48 +301,66 @@
 
   $("idea-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const err = $("form-error");
-    err.hidden = true;
+    $("form-error").hidden = true;
     $("start").disabled = true;
     try {
-      const { run } = await api("/api/runs", { method: "POST", body: JSON.stringify({ idea: ideaEl.value }) });
+      const { run } = await post("/api/runs", { idea: ideaEl.value, approvalMode: $("manual").checked ? "manual" : "auto", budgetUsd: Number($("budget").value) });
       runs.set(run.id, run);
       ideaEl.value = "";
       updateCount();
       $("run-filter").value = "";
       render();
     } catch (ex) {
-      err.textContent = ex.message;
-      err.hidden = false;
+      fail("form-error", ex);
     } finally {
       $("start").disabled = false;
     }
   });
 
   function connect() {
-    const es = new EventSource(`/api/events${token ? `?token=${encodeURIComponent(token)}` : ""}`);
+    if (es) es.close();
+    es = new EventSource("/api/events");
     es.addEventListener("open", () => { $("conn").textContent = "● live"; $("conn").className = "live"; });
     es.addEventListener("error", () => { $("conn").textContent = "reconnecting…"; $("conn").className = "muted"; });
+    let drawerTimer = null;
     es.addEventListener("run", (ev) => {
       const r = JSON.parse(ev.data);
       runs.set(r.id, r);
       scheduleRender();
+      if (drawerView && drawerView.runId === r.id) {
+        clearTimeout(drawerTimer);
+        drawerTimer = setTimeout(refreshDrawer, 400);
+      }
     });
+  }
+
+  async function startApp(user) {
+    $("auth").hidden = true;
+    $("app").hidden = false;
+    $("who").textContent = user.email;
+    $("who").hidden = $("logout").hidden = $("mode").hidden = false;
+    cfg = await api("/api/config");
+    $("mode").textContent = `${cfg.mode === "live" ? cfg.model : "Simulated agents"} · ${cfg.execution === "docker" ? "Docker execution" : "no execution"}`;
+    $("mode").className = `badge ${cfg.mode}`;
+    ideaEl.maxLength = cfg.maxIdeaChars;
+    $("budget").value = cfg.defaultBudgetUsd;
+    $("budget").max = cfg.maxBudgetUsd;
+    updateCount();
+    const { runs: list } = await api("/api/runs");
+    runs.clear();
+    for (const r of list) runs.set(r.id, r);
+    render();
+    connect();
   }
 
   async function init() {
     try {
-      cfg = await api("/api/config");
-      $("mode").textContent = cfg.mode === "live" ? `Live · ${cfg.model}` : "Simulated agents (no API key)";
-      $("mode").className = `badge ${cfg.mode}`;
-      ideaEl.maxLength = cfg.maxIdeaChars;
-      updateCount();
-      const { runs: list } = await api("/api/runs");
-      for (const r of list) runs.set(r.id, r);
-      render();
-      connect();
+      const me = await api("/api/auth/me");
+      if (me.user) return startApp(me.user);
+      setAuthMode(me.signupOpen, me.signupOpen);
+      showAuth(me.signupOpen);
     } catch (ex) {
-      $("board").innerHTML = `<p class="error">Could not load the board: ${esc(ex.message)}</p>`;
+      document.body.insertAdjacentHTML("beforeend", `<p class="error">Could not load: ${esc(ex.message)}</p>`);
     }
   }
   init();

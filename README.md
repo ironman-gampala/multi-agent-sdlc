@@ -1,75 +1,79 @@
 # Work Orchestrator
 
-Type one raw idea. Four AI agents take it from idea to release, one stage at a time, and you watch every step on a live kanban board.
+Type one raw idea. Four Claude agents take it from idea to a **running app**: they write real code, run real tests and deploy a real container. You watch every step on a live kanban board.
 
 ```
 IDEA -> Product Manager (Grooming) -> Engineer (Implementation) -> QA (Validation) -> SRE (Deployment)
 ```
 
-- **Strict gates.** Code, not a model, runs the stage order. A stage only hands off when its exit gate passes.
-- **Handoff packets.** Every stage ends with Stage Completed, Key Artifacts / Decisions, Assumptions & Constraints, Open Risks or Edge Cases, and Next Owner & Required Action.
-- **Rework loops.** A QA REJECT goes back to the Engineer with reproduction steps. An SRE block goes back to the Engineer, or to the PM if scope or the SLA is wrong. Each gate allows at most 2 rework cycles (`MAX_REWORK_CYCLES`), and after that the run is marked BLOCKED.
-- **No fake passes.** The agents can't run code or deploy, so those checks are labelled `[Simulated]` or `[Assumed]`. A QA PASS that still lists a Blocker or Major finding is treated as a REJECT.
-- **Live kanban.** The columns are Ideas, PM, Engineer, QA, SRE and Released / Blocked, with one card per stage attempt. Click a card to see its artifact, exit gate and handoff packet. Each run also exports a Markdown report in the four-heading format.
+## What is real
+
+| Stage | What happens |
+|---|---|
+| **Product Manager** | Writes the spec: scope, requirements and Given/When/Then acceptance criteria. |
+| **Engineer** | Writes the app as real files in a per-run workspace. The orchestrator checks them against an app contract (Node 20, `server.js`, `/healthz`, an npm dependency allowlist, no install scripts). |
+| **QA** | Writes its own black-box tests. The orchestrator builds a Docker image and runs the Engineer's tests and QA's tests in it with **no network**, no capabilities, and CPU, memory and process limits. A failing run goes to a QA triage step, which separates product bugs from mistakes in QA's own tests. Real failures go back to the Engineer with the test output. |
+| **SRE** | Writes the rollout and observability plan and smoke checks. The orchestrator **deploys the image that QA tested** as a container on `127.0.0.1`, waits for `/healthz`, and runs the smoke checks. If anything fails, it removes the new container and the previous version keeps serving (blue/green with automatic rollback). |
+
+Gates, handoff packets and rework limits are enforced in code. A stage cannot be skipped, and each gate allows at most 2 rework cycles (`MAX_REWORK_CYCLES`).
+
+## Features
+
+- **Accounts:** email and password sign-in (scrypt hashes, HttpOnly session cookies). Each user sees only their own runs. The first account can always sign up; after that, set `ALLOW_SIGNUP=true` to let others join.
+- **Database:** SQLite (`DATA_DIR/app.db`) for users, sessions and runs. Generated code lives in `DATA_DIR/workspaces/<run>`.
+- **Approval mode:** tick "Let me approve each stage", and the run pauses at every gate. You can approve, send the stage back with a note, or edit the artifact (for example the PM spec) before approving.
+- **Resume:** runs stopped by a restart, an API error, the budget or the rework limit can be resumed from the stage they were on.
+- **Spend cap:** each run has a budget (default $5, max $25). The cost of every agent call is tracked from real token usage and shown on each card and run. The run stops when the budget is reached, and you can add more budget when you resume.
+- **Live board:** cards move as agents work. Click a card to see its artifact, gate checklist, handoff packet, files and the full output of every real build, test, deploy and smoke check. The run view links to the live app and can stop it.
+- **Report:** each run exports Markdown with the four stage headings, rework loops inline, and a Final Summary.
 
 ## Run it
 
+You need Node 20+ and Docker Desktop running.
+
 ```bash
 npm install
-cp .env.example .env      # add ANTHROPIC_API_KEY for real agents
-npm run dev               # http://localhost:8080
+cp .env.example .env      # put your ANTHROPIC_API_KEY in .env
+npm run dev               # http://localhost:8080 (set PORT in .env to change)
 ```
 
-Without `ANTHROPIC_API_KEY`, the app runs **simulated agents**. These are offline stand-ins that walk through the whole pipeline, including one QA rework loop, and label every artifact `[Simulated]`. Set the key, or `LLM_MODE=live`, to use Claude (`claude-opus-5-5` by default).
+Create your account on first visit. Without `ANTHROPIC_API_KEY`, the app uses **simulated agents**. These write a small but real shop app with a real bug on the first try, so you can see the whole real build, test, rework and deploy loop for free. Without Docker, nothing is executed, and results are labelled `[Simulated]`.
 
 ## Configuration
 
-All configuration is in environment variables. See [.env.example](.env.example).
+See [.env.example](.env.example). The most important settings:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | empty | Claude API key. Empty means simulated mode |
-| `LLM_MODE` | `live` if a key is set, else `mock` | Force `live` or `mock` |
-| `ANTHROPIC_MODEL` | `claude-opus-5-5` | Model for all four agents |
+| `ANTHROPIC_API_KEY` | empty | Claude API key. Empty means simulated agents |
+| `ANTHROPIC_MODEL` | `claude-opus-5-5` | Model for all agents |
 | `AGENT_EFFORT` | `high` | `low` to `max`. Trades depth for cost and time |
-| `PORT` | `8080` | HTTP port |
-| `DATA_DIR` | `./data` | Run storage (one JSON file per run). Mount a volume here |
-| `APP_TOKEN` | empty | Requires `Authorization: Bearer <token>` on `/api/*`. **Set it before hosting publicly** |
-| `MAX_CONCURRENT_RUNS` | `2` | Extra runs wait in a queue |
-| `MAX_IDEA_CHARS` | `4000` | Input limit |
-| `MAX_REWORK_CYCLES` | `2` | Rework cycles allowed per gate |
-| `LOG_LEVEL` | `info` | Structured JSON logs to stdout and stderr |
+| `DEFAULT_RUN_BUDGET_USD` / `MAX_RUN_BUDGET_USD` | `5` / `25` | Per-run spend cap |
+| `EXECUTION` | `docker` | `off` runs nothing |
+| `ALLOWED_DEPENDENCIES` | express, zod, … | npm packages generated apps may use |
+| `ALLOW_SIGNUP` | `false` | Allow sign-ups after the first account |
+| `SECURE_COOKIES` | true in production | Requires HTTPS for the session cookie |
+| `DATA_DIR` | `./data` | Database and workspaces |
 
 ## Docker
 
 ```bash
 docker build -t work-orchestrator .
-docker run -p 8080:8080 -v wo-data:/data -e ANTHROPIC_API_KEY=... -e APP_TOKEN=... work-orchestrator
+docker run -p 8080:8080 -v wo-data:/data \
+  -v /var/run/docker.sock:/var/run/docker.sock --user root \
+  -e ANTHROPIC_API_KEY=... work-orchestrator
 ```
 
-The image runs as a non-root user and has a `HEALTHCHECK` on `/healthz`. It shuts down cleanly on SIGTERM.
-
-## API
-
-| Method | Path | |
-|---|---|---|
-| `POST` | `/api/runs` | `{ "idea": "..." }` starts a run |
-| `GET` | `/api/runs` | Board view of recent runs |
-| `GET` | `/api/runs/:id` | Full run with every artifact |
-| `GET` | `/api/runs/:id/report.md` | Markdown report (PM / Engineer / QA / SRE / Final Summary) |
-| `POST` | `/api/runs/:id/cancel` | Cancel a queued or running run |
-| `GET` | `/api/events` | Server-Sent Events stream of run updates |
-| `GET` | `/healthz`, `/readyz` | Liveness and readiness |
+The socket mount lets the app build and run generated apps on the host's Docker. That is root-equivalent access to the host, so only do it on a machine dedicated to this app (see [docs/RUNBOOK.md](docs/RUNBOOK.md)).
 
 ## Tests
 
 ```bash
-npm test
+npm test             # 22 tests: pipeline paths, budget, approvals, resume, auth, privacy, CSRF, SSE
+npm run test:docker  # real Docker end to end: build, test, rework on a real failing test, deploy, HTTP
 ```
-
-The tests cover stage order, every rework path (QA reject, PASS-with-Major, SRE to Engineer, SRE to PM, PM gate fail), the rework limit, cancel, queueing, restart recovery, the report format, the API, auth, rate limiting and SSE.
 
 ## Docs
 
-- [docs/DELIVERY.md](docs/DELIVERY.md): this app's own delivery run, done through the same four stages
-- [docs/RUNBOOK.md](docs/RUNBOOK.md): deploy, monitor, roll back
+- [docs/DELIVERY.md](docs/DELIVERY.md): this app's own delivery, run through the same four stages
+- [docs/RUNBOOK.md](docs/RUNBOOK.md): deploy, monitor, roll back, security notes

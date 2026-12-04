@@ -1,120 +1,215 @@
 import type { StageContext } from "./prompts.js";
-import type { StageId, StageOutputMap, PmOutput, EngineerOutput, QaOutput, SreOutput } from "./schemas.js";
+import type { CallId, StageOutputMap, PmOutput, EngineerOutput, QaOutput, QaTriage, SreOutput } from "./schemas.js";
 
-// Offline stand-ins for the four agents, used when no API key is configured
-// and in tests. They exercise the full pipeline, including one QA rework loop,
-// and every artifact says plainly that it is simulated.
+// Offline stand-ins for the four agents (used without an API key, and in tests).
+// The Engineer writes a small but real shop app, and its first attempt has a real
+// bug (it accepts a cart quantity of 0) that QA's real test catches, so the
+// rework loop is driven by an actual failing test, not a scripted verdict.
 
-const BANNER = "> **[Simulated]** This artifact was produced by the offline mock agent, not by Claude. Set ANTHROPIC_API_KEY to run real agents.\n\n";
+const BANNER = "> **[Simulated]** Written by the offline mock agent, not by Claude. Set ANTHROPIC_API_KEY to run real agents.\n\n";
 
 function short(idea: string): string {
   const one = idea.replace(/\s+/g, " ").trim();
   return one.length > 80 ? `${one.slice(0, 77)}...` : one;
 }
 
+const handoff = (stageCompleted: string, next: string, extra: Partial<PmOutput["handoff"]> = {}) => ({
+  stageCompleted,
+  keyArtifactsDecisions: [],
+  assumptionsConstraints: ["[Simulated] Produced by the offline mock agent"],
+  openRisksEdgeCases: [],
+  nextOwnerRequiredAction: next,
+  ...extra,
+});
+
 function pm(ctx: StageContext): PmOutput {
-  const idea = short(ctx.idea);
   return {
     artifactMarkdown:
       BANNER +
-      `# Spec: ${idea}\n\n## Problem\nUsers need: ${idea}.\n\n## Scope\n- In: core flow (R1), input validation (R2), audit of changes (R3)\n- Out: payments, multi-tenant admin, localisation\n\n## Requirements and acceptance criteria\n- **R1** core flow. **AC1** Given a valid request, When the user submits it, Then it is stored and a 201 is returned.\n- **R2** validation. **AC2** Given an invalid request, When submitted, Then a 400 with field errors is returned.\n- **R3** audit. **AC3** Given any change, When it is saved, Then an audit record with actor and timestamp exists.\n\n## Non-functional\n- p95 latency < 300 ms [Assumed]\n- 99.9% availability [Assumed]\n- No PII in logs\n`,
+      `# Spec: ${short(ctx.idea)}\n\n## Problem\nSmall shops need a simple online catalog with a cart.\n\n## Scope\n- In: product catalog (R1), cart (R2), input validation (R3)\n- Out: payments, accounts, shipping\n\n## Acceptance criteria\n- **AC1** (R1) Given the shop, When I GET /api/products, Then I get 200 and a list of products with id, name and price.\n- **AC2** (R2) Given a product, When I POST /api/cart with productId and quantity 1 to 99, Then I get 201 and the cart total.\n- **AC3** (R3) Given a quantity below 1 or an unknown product, When I POST /api/cart, Then I get 400 with an error.\n\n## Non-functional\n- p95 < 200 ms [Assumed]\n- No PII stored\n`,
     gateChecklist: [
-      { item: "R1 maps to AC1", status: "pass", note: "AC1 covers R1" },
-      { item: "R2 maps to AC2", status: "pass", note: "AC2 covers R2" },
-      { item: "R3 maps to AC3", status: "pass", note: "AC3 covers R3" },
+      { item: "R1 maps to AC1", status: "pass", note: "AC1" },
+      { item: "R2 maps to AC2", status: "pass", note: "AC2" },
+      { item: "R3 maps to AC3", status: "pass", note: "AC3" },
     ],
     gatePassed: true,
-    handoff: {
-      stageCompleted: "Stage 1: Product Manager (Grooming)",
-      keyArtifactsDecisions: ["Spec with R1-R3 and AC1-AC3", "Payments are out of scope for the MVP"],
-      assumptionsConstraints: ["[Assumed] p95 < 300 ms and 99.9% availability"],
-      openRisksEdgeCases: ["Concurrent edits to the same record"],
-      nextOwnerRequiredAction: "Engineer: design and implement R1-R3 against AC1-AC3",
-    },
+    handoff: handoff("Stage 1: Product Manager (Grooming)", "Engineer: build R1-R3 against AC1-AC3", {
+      keyArtifactsDecisions: ["Spec R1-R3, AC1-AC3", "Payments out of scope"],
+    }),
     requirementCount: 3,
     acceptanceCriteriaCount: 3,
   };
 }
 
+function appJs(fixed: boolean) {
+  return `const http = require("node:http");
+
+const products = [
+  { id: "p1", name: "Ceramic Mug", price: 12.5 },
+  { id: "p2", name: "Tote Bag", price: 18 },
+  { id: "p3", name: "Notebook", price: 6.25 },
+];
+
+function createApp() {
+  const cart = new Map();
+  return http.createServer((req, res) => {
+    const send = (status, body) => {
+      res.writeHead(status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(body));
+    };
+    if (req.method === "GET" && req.url === "/healthz") return send(200, { ok: true });
+    if (req.method === "GET" && req.url === "/api/products") return send(200, { products });
+    if (req.method === "POST" && req.url === "/api/cart") {
+      let raw = "";
+      req.on("data", (c) => (raw += c));
+      req.on("end", () => {
+        let body;
+        try { body = JSON.parse(raw || "{}"); } catch { return send(400, { error: "invalid JSON" }); }
+        const product = products.find((p) => p.id === body.productId);
+        if (!product) return send(400, { error: "unknown product" });
+        const q = Number(body.quantity);
+        if (${fixed ? "!Number.isInteger(q) || q < 1 || q > 99" : "!Number.isInteger(q) || q > 99"}) return send(400, { error: "quantity must be 1 to 99" });
+        cart.set(product.id, (cart.get(product.id) || 0) + q);
+        const total = [...cart].reduce((s, [id, n]) => s + products.find((p) => p.id === id).price * n, 0);
+        send(201, { items: Object.fromEntries(cart), total });
+      });
+      return;
+    }
+    send(404, { error: "not found" });
+  });
+}
+
+module.exports = { createApp, products };
+`;
+}
+
+const SERVER_JS = `const { createApp } = require("./src/app");
+const port = Number(process.env.PORT || 3000);
+createApp().listen(port, "0.0.0.0", () => console.log(JSON.stringify({ msg: "listening", port })));
+`;
+
+const ENGINEER_TEST = `const test = require("node:test");
+const assert = require("node:assert");
+const { createApp } = require("../src/app");
+
+test("AC1 lists products", async () => {
+  const server = createApp().listen(0);
+  const { port } = server.address();
+  const res = await fetch(\`http://127.0.0.1:\${port}/api/products\`);
+  assert.equal(res.status, 200);
+  assert.ok((await res.json()).products.length >= 1);
+  server.close();
+});
+`;
+
 function engineer(ctx: StageContext): EngineerOutput {
-  const fixed = ctx.attempt > 1;
+  // First write: the whole project (with the quantity bug). Rework: only the fixed file.
+  const fixed = Boolean(ctx.feedback);
+  const full = !ctx.files?.length;
   return {
     artifactMarkdown:
       BANNER +
-      `# Implementation (attempt ${ctx.attempt})\n\n## Design\nREST API + Postgres, one table plus an audit table.\n\n\`\`\`ts\napp.post("/items", validate(ItemSchema), async (req, res) => {\n  const item = await db.tx(async (t) => {\n    const row = await t.insert("items", req.body${fixed ? ", { idempotencyKey: req.header(\"Idempotency-Key\") }" : ""});\n    await t.insert("audit", { actor: req.user.id, action: "create", at: new Date() });\n    return row;\n  });\n  res.status(201).json(item);\n});\n\`\`\`\n\n${fixed ? "## Rework\nFixed QA finding: POST /items now honours Idempotency-Key, so a retried request does not create a duplicate.\n\n" : ""}## AC coverage\n| AC | Path |\n|---|---|\n| AC1 | POST /items handler |\n| AC2 | validate(ItemSchema) middleware |\n| AC3 | audit insert in the same transaction |\n`,
+      `# Implementation (attempt ${ctx.attempt})\n\nNode http server, in-memory catalog and cart.\n\n${fixed ? "## Rework\nFixed: quantity below 1 is now rejected with 400 (QA test AC3 failed before).\n\n" : ""}| AC | Implementation |\n|---|---|\n| AC1 | src/app.js GET /api/products |\n| AC2 | src/app.js POST /api/cart |\n| AC3 | src/app.js quantity and product validation |\n`,
     gateChecklist: [
-      { item: "AC1 has an implementation path", status: "pass", note: "POST /items" },
-      { item: "AC2 has an implementation path", status: "pass", note: "validation middleware" },
-      { item: "AC3 has an implementation path", status: "pass", note: "audit row in same transaction" },
-      { item: "Edge cases listed", status: "pass", note: fixed ? "Retries handled by Idempotency-Key" : "Concurrent edits: last write wins (documented)" },
+      { item: "AC1-AC3 have implementation paths", status: "pass", note: "src/app.js" },
+      { item: "Edge cases listed", status: "pass", note: "Invalid JSON, unknown product, quantity range" },
     ],
     gatePassed: true,
-    handoff: {
-      stageCompleted: `Stage 2: Engineer (Implementation), attempt ${ctx.attempt}`,
-      keyArtifactsDecisions: ["REST API + Postgres", "Audit row written in the same transaction"],
-      assumptionsConstraints: ["[Assumed] Postgres is available"],
-      openRisksEdgeCases: fixed ? ["Concurrent edits: last write wins"] : ["Client retries", "Concurrent edits: last write wins"],
-      nextOwnerRequiredAction: "QA: verify AC1-AC3 including failure and retry cases",
-    },
+    handoff: handoff(`Stage 2: Engineer, attempt ${ctx.attempt}`, "QA: verify AC1-AC3 with real tests"),
+    files: !full
+      ? [{ path: "src/app.js", content: appJs(fixed) }]
+      : [
+          { path: "package.json", content: JSON.stringify({ name: "mini-shop", version: "1.0.0", private: true, scripts: { start: "node server.js", test: "node --test test/" } }, null, 2) },
+          { path: "server.js", content: SERVER_JS },
+          { path: "src/app.js", content: appJs(fixed) },
+          { path: "test/app.test.js", content: ENGINEER_TEST },
+        ],
+    deletePaths: [],
     acceptanceCriteriaCoverage: [
-      { criterionId: "AC1", implementationPath: "POST /items handler" },
-      { criterionId: "AC2", implementationPath: "validate(ItemSchema)" },
-      { criterionId: "AC3", implementationPath: "audit insert in transaction" },
+      { criterionId: "AC1", implementationPath: "src/app.js GET /api/products" },
+      { criterionId: "AC2", implementationPath: "src/app.js POST /api/cart" },
+      { criterionId: "AC3", implementationPath: "src/app.js validation" },
     ],
   };
 }
 
-function qa(ctx: StageContext): QaOutput {
-  // The first review finds a real gap (no idempotency on retries) to show the rework loop.
-  const fixed = /Idempotency-Key/.test(ctx.engineerArtifact ?? "");
-  const findings: QaOutput["findings"] = fixed
-    ? [{ severity: "Minor", title: "Concurrent edits use last-write-wins", reproductionSteps: "Edit the same item from two sessions.", requiredFix: "Optional: add optimistic locking later." }]
-    : [{ severity: "Major", title: "Retried POST creates duplicate items", reproductionSteps: "1. POST /items with a valid body. 2. Simulate a client timeout and resend the same request. 3. Two items exist.", requiredFix: "Accept an Idempotency-Key header and return the original item on a repeat." }];
+const QA_TEST = `const test = require("node:test");
+const assert = require("node:assert");
+const path = require("node:path");
+const { spawn } = require("node:child_process");
+
+const PORT = 3100 + Math.floor(Math.random() * 500);
+const base = \`http://127.0.0.1:\${PORT}\`;
+let child;
+
+test.before(async () => {
+  child = spawn(process.execPath, ["server.js"], { cwd: path.resolve(__dirname, ".."), env: { ...process.env, PORT: String(PORT) }, stdio: "ignore" });
+  for (let i = 0; i < 100; i++) {
+    try { if ((await fetch(base + "/healthz")).ok) return; } catch {}
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error("server did not start");
+});
+test.after(() => child.kill());
+
+const post = (body) => fetch(base + "/api/cart", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+test("AC2 adds a product to the cart", async () => {
+  const res = await post({ productId: "p1", quantity: 2 });
+  assert.equal(res.status, 201);
+  assert.equal((await res.json()).total, 25);
+});
+test("AC3 rejects quantity 0", async () => {
+  assert.equal((await post({ productId: "p1", quantity: 0 })).status, 400);
+});
+test("AC3 rejects an unknown product", async () => {
+  assert.equal((await post({ productId: "nope", quantity: 1 })).status, 400);
+});
+`;
+
+function qa(): QaOutput {
   return {
-    artifactMarkdown:
-      BANNER +
-      `# QA report\n\n## Test cases\n| Case | AC | Type | Result |\n|---|---|---|---|\n| Valid create returns 201 | AC1 | happy | [Simulated] pass |\n| Missing field returns 400 | AC2 | invalid | [Simulated] pass |\n| Audit row written | AC3 | happy | [Simulated] pass |\n| Retried create | AC1 | edge | [Simulated] ${fixed ? "pass" : "FAIL"} |\n\n## Findings\n${findings.map((f) => `- **${f.severity}**: ${f.title}`).join("\n")}\n\n## Verdict\n${fixed ? "PASS" : "REJECT (Return to Engineer)"}\n`,
-    gateChecklist: [
-      { item: "Zero unresolved Blocker or Major issues", status: fixed ? "pass" : "fail", note: fixed ? "Only one Minor remains" : "1 Major open" },
-      { item: "Test results executed", status: "simulated", note: "Static review by the mock agent" },
-    ],
-    gatePassed: fixed,
-    handoff: {
-      stageCompleted: "Stage 3: QA (Validation)",
-      keyArtifactsDecisions: [`Verdict: ${fixed ? "PASS" : "REJECT"}`],
-      assumptionsConstraints: ["[Simulated] All results come from static review"],
-      openRisksEdgeCases: findings.map((f) => `${f.severity}: ${f.title}`),
-      nextOwnerRequiredAction: fixed ? "SRE: prepare rollout" : "Engineer: fix the Major finding",
-    },
-    verdict: fixed ? "PASS" : "REJECT",
-    findings,
+    artifactMarkdown: BANNER + `# QA plan\n\n| Test | AC | Type |\n|---|---|---|\n| Add to cart | AC2 | happy |\n| Quantity 0 | AC3 | boundary |\n| Unknown product | AC3 | invalid |\n\nResults come from the real test run.\n`,
+    gateChecklist: [{ item: "Every AC has a test", status: "pass", note: "AC1 (engineer test), AC2, AC3 (QA tests)" }],
+    gatePassed: true,
+    handoff: handoff("Stage 3: QA (Validation)", "SRE: deploy if the tests pass"),
+    testFiles: [{ path: "qa_tests/cart.test.js", content: QA_TEST }],
+    verdict: "PASS",
+    findings: [],
+  };
+}
+
+function qaTriage(ctx: StageContext): QaTriage {
+  const failed = /not ok/.test(ctx.testResults ?? "");
+  return {
+    summary: failed ? "AC3 boundary test failed: the app accepts quantity 0. This is a product defect." : "No failures.",
+    productDefects: failed
+      ? [{ severity: "Major", title: "Cart accepts quantity 0", reproductionSteps: 'POST /api/cart {"productId":"p1","quantity":0} returns 201 instead of 400.', requiredFix: "Reject quantities below 1 with 400." }]
+      : [],
+    fixedTestFiles: [],
   };
 }
 
 function sre(): SreOutput {
   return {
-    artifactMarkdown:
-      BANNER +
-      `# Release plan\n\n## Rollout\nFeature flag, canary 5% -> 25% -> 100% with 30 min soak per step.\n\n## Observability\n- SLI: p95 latency, 5xx rate, duplicate-create rate\n- Alert: 5xx > 1% for 5 min; p95 > 300 ms for 10 min\n- Logs: JSON with request_id, route, status, latency_ms (no PII)\n\n## Rollback\n1. Turn the flag off. 2. If a migration ran, apply the down migration. 3. Confirm 5xx back to baseline.\n\n## Status\nDEPLOYED (Simulated)\n`,
+    artifactMarkdown: BANNER + `# Release plan\n\nBlue/green container swap on this host. Health check GET /healthz, then smoke checks; on failure the new container is removed and the previous one keeps serving.\n\n## Alerts\n- 5xx > 1% for 5 min\n- /healthz failing for 2 min\n`,
     gateChecklist: [
-      { item: "Rollout defined", status: "pass", note: "Canary via flag" },
-      { item: "Alerts defined", status: "pass", note: "5xx and latency" },
-      { item: "Rollback verified against failure modes", status: "simulated", note: "Walked through, not executed" },
+      { item: "Rollout defined", status: "pass", note: "Blue/green on local Docker" },
+      { item: "Rollback defined", status: "pass", note: "Automatic on failed health or smoke check" },
     ],
     gatePassed: true,
-    handoff: {
-      stageCompleted: "Stage 4: SRE (Deployment)",
-      keyArtifactsDecisions: ["Canary rollout behind a flag", "DEPLOYED (Simulated)"],
-      assumptionsConstraints: ["[Simulated] No real environment was touched"],
-      openRisksEdgeCases: ["Optimistic locking deferred"],
-      nextOwnerRequiredAction: "Human: approve a real deployment",
-    },
-    releaseStatus: "DEPLOYED_SIMULATED",
+    handoff: handoff("Stage 4: SRE (Deployment)", "Human: review the live app"),
+    releaseStatus: "READY_TO_DEPLOY",
+    smokeChecks: [
+      { name: "Catalog loads", method: "GET", path: "/api/products", jsonBody: null, expectStatus: 200, expectBodyContains: "Mug" },
+      { name: "Add to cart", method: "POST", path: "/api/cart", jsonBody: '{"productId":"p2","quantity":1}', expectStatus: 201, expectBodyContains: "total" },
+    ],
     findings: [],
   };
 }
 
-export function mockOutput<S extends StageId>(stage: S, ctx: StageContext): StageOutputMap[S] {
-  const out = stage === "pm" ? pm(ctx) : stage === "engineer" ? engineer(ctx) : stage === "qa" ? qa(ctx) : sre();
-  return out as StageOutputMap[S];
+export function mockOutput<C extends CallId>(call: C, ctx: StageContext): StageOutputMap[C] {
+  const out =
+    call === "pm" ? pm(ctx) : call === "engineer" ? engineer(ctx) : call === "qa" ? qa() : call === "qa_triage" ? qaTriage(ctx) : sre();
+  return out as StageOutputMap[C];
 }

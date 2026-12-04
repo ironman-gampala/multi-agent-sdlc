@@ -137,3 +137,35 @@ a { color: var(--accent); }
   .board { grid-template-columns: 1fr; padding: 0 16px 24px; overflow-x: visible; }
   .column { min-height: 0; }
 }
+
+/* ---- accounts, approvals, execution, budget ---- */
+.top-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+.auth { display: flex; justify-content: center; padding: 48px 16px; }
+.auth-card { width: min(380px, 100%); background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 6px; box-shadow: var(--shadow); }
+.auth-card h2 { margin: 0 0 8px; font-size: 18px; }
+.auth-card button { margin-top: 10px; }
+input[type="email"], input[type="password"], input[type="number"] {
+  font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px;
+}
+input[type="number"] { width: 90px; padding: 4px 8px; }
+input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.options { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+label.inline { display: inline-flex; align-items: center; gap: 6px; font-weight: 400; margin: 0; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+meter.meter { width: 100%; height: 6px; display: block; margin: 4px 0; }
+meter.meter.big { height: 10px; }
+.approval { border: 1px solid var(--warn); background: var(--warn-bg); border-radius: 8px; padding: 4px 12px 10px; margin: 12px 0; }
+.approval textarea { margin-top: 6px; }
+.note { background: var(--col); border-radius: 6px; padding: 6px 10px; }
+.deploy { background: var(--ok-bg); border-radius: 8px; padding: 8px 12px; margin: 8px 0; overflow-wrap: anywhere; }
+.danger-text { color: var(--bad); }
+details.exec { border: 1px solid var(--border); border-left: 4px solid var(--ok); border-radius: 6px; margin: 6px 0; padding: 4px 8px; }
+details.exec.bad { border-left-color: var(--bad); }
+details.exec summary { cursor: pointer; }
+details.exec pre, pre.file { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 10px; overflow-x: auto; font-size: 12px; max-height: 420px; }
+pre.file { max-height: none; }
+ul.files { padding-left: 18px; }
+.card.task.awaiting_approval { border-left-color: var(--warn); box-shadow: 0 0 0 2px var(--warn-bg); }
+.timeline li.user { color: var(--accent); }
+
+[hidden] { display: none !important; }

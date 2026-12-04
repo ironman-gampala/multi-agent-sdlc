@@ -1,10 +1,14 @@
 import { existsSync } from "node:fs";
+import path from "node:path";
 import { createApp } from "./app.js";
+import { Auth } from "./auth.js";
 import { loadConfig } from "./config.js";
+import { openDb } from "./db.js";
 import { log, setLogLevel } from "./logger.js";
 import { Pipeline } from "./pipeline.js";
 import { RunStore } from "./store.js";
 import { createRunner } from "./agents/runner.js";
+import { DockerSandbox, NoSandbox, type Sandbox } from "./sandbox.js";
 
 async function main() {
   // Load .env from the working directory if it exists. Real environment
@@ -13,13 +17,32 @@ async function main() {
   const cfg = loadConfig();
   setLogLevel(cfg.logLevel);
 
-  const store = new RunStore(cfg.dataDir);
-  await store.init();
-  const pipeline = new Pipeline(cfg, store, createRunner(cfg));
-  const app = createApp(cfg, store, pipeline);
+  const db = openDb(path.join(cfg.dataDir, "app.db"));
+  const store = new RunStore(db);
+  store.recoverInterrupted();
+  const auth = new Auth(db, { allowSignup: cfg.allowSignup, secureCookies: cfg.secureCookies });
+  auth.pruneExpired();
+
+  let sandbox: Sandbox = new NoSandbox();
+  if (cfg.execution === "docker") {
+    const docker = new DockerSandbox();
+    if (await docker.available()) sandbox = docker;
+    else log.warn("sandbox.unavailable", { msg: "Docker is not reachable: code execution is off and results will be [Simulated]" });
+  }
+  const executionOn = !(sandbox instanceof NoSandbox);
+
+  const pipeline = new Pipeline(cfg, store, createRunner(cfg), sandbox, executionOn);
+  const app = createApp(cfg, store, pipeline, auth);
 
   const server = app.listen(cfg.port, () => {
-    log.info("server.started", { port: cfg.port, mode: cfg.llmMode, model: cfg.llmMode === "live" ? cfg.model : "mock", auth: Boolean(cfg.appToken) });
+    log.info("server.started", {
+      port: cfg.port,
+      mode: cfg.llmMode,
+      model: cfg.llmMode === "live" ? cfg.model : "mock",
+      execution: executionOn ? "docker" : "off",
+      users: auth.userCount(),
+      signupOpen: auth.signupOpen(),
+    });
   });
 
   let stopping = false;
@@ -30,8 +53,8 @@ async function main() {
     server.close();
     server.closeAllConnections();
     await pipeline.shutdown();
-    await new Promise((r) => setTimeout(r, 500)); // let cancelled runs record their final state
-    await store.flush();
+    await new Promise((r) => setTimeout(r, 500)); // let cancelled runs record their state
+    db.close();
     process.exit(0);
   };
   process.on("SIGTERM", () => void stop("SIGTERM"));
