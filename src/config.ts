@@ -31,11 +31,15 @@ export type Effort = (typeof EFFORTS)[number];
 
 export const DEFAULT_ALLOWED_DEPS = ["express", "zod", "uuid", "cors", "helmet", "cookie-parser", "express-rate-limit"];
 
+export type Provider = "gemini" | "claude";
+
 export interface Config {
   port: number;
   dataDir: string;
   llmMode: LlmMode;
+  provider: Provider;
   model: string;
+  geminiThinkingLevel: "low" | "medium" | "high" | null;
   effort: Effort;
   execution: "docker" | "off";
   allowedDeps: string[];
@@ -50,14 +54,23 @@ export interface Config {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const hasKey = Boolean(env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN);
+  const hasGemini = Boolean(env.GEMINI_API_KEY);
+  const hasClaude = Boolean(env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN);
+  // AGENT_PROVIDER picks the provider; by default Gemini wins when its key is set.
+  const providerRaw = (env.AGENT_PROVIDER || (hasGemini ? "gemini" : hasClaude ? "claude" : "gemini")).toLowerCase();
+  if (providerRaw !== "gemini" && providerRaw !== "claude") throw new Error(`Invalid AGENT_PROVIDER=${providerRaw}: expected gemini or claude`);
+  const provider = providerRaw as Provider;
+  const hasKey = provider === "gemini" ? hasGemini : hasClaude;
+  const keyName = provider === "gemini" ? "GEMINI_API_KEY" : "ANTHROPIC_API_KEY";
   const modeRaw = (env.LLM_MODE || (hasKey ? "live" : "mock")).toLowerCase();
   if (modeRaw !== "live" && modeRaw !== "mock") {
     throw new Error(`Invalid LLM_MODE=${modeRaw}: expected live or mock`);
   }
   if (modeRaw === "live" && !hasKey) {
-    throw new Error("LLM_MODE=live needs ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN)");
+    throw new Error(`LLM_MODE=live with AGENT_PROVIDER=${provider} needs ${keyName}`);
   }
+  const thinking = (env.GEMINI_THINKING_LEVEL || "").toLowerCase();
+  if (thinking && !["low", "medium", "high"].includes(thinking)) throw new Error(`Invalid GEMINI_THINKING_LEVEL=${thinking}: expected low, medium or high`);
   const effort = (env.AGENT_EFFORT || "high") as Effort;
   if (!EFFORTS.includes(effort)) throw new Error(`Invalid AGENT_EFFORT=${effort}`);
   const level = (env.LOG_LEVEL || "info") as Config["logLevel"];
@@ -75,7 +88,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     port: int(env, "PORT", 8080, 1, 65535),
     dataDir: env.DATA_DIR || "./data",
     llmMode: modeRaw,
-    model: env.ANTHROPIC_MODEL || "claude-opus-5-5",
+    provider,
+    model: provider === "gemini" ? env.GEMINI_MODEL || "gemini-3.8-flash" : env.ANTHROPIC_MODEL || "claude-opus-5-5",
+    geminiThinkingLevel: (thinking || null) as Config["geminiThinkingLevel"],
     effort,
     execution,
     allowedDeps,

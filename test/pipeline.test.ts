@@ -264,7 +264,8 @@ test("report has the four headings, rework inline, real execution and handoff pa
 });
 
 test("config validation", () => {
-  assert.throws(() => loadConfig({ LLM_MODE: "live" }), /ANTHROPIC_API_KEY/);
+  assert.throws(() => loadConfig({ LLM_MODE: "live" }), /GEMINI_API_KEY/);
+  assert.throws(() => loadConfig({ LLM_MODE: "live", AGENT_PROVIDER: "claude" }), /ANTHROPIC_API_KEY/);
   assert.throws(() => loadConfig({ MAX_CONCURRENT_RUNS: "0" }), /MAX_CONCURRENT_RUNS/);
   assert.throws(() => loadConfig({ DEFAULT_RUN_BUDGET_USD: "50", MAX_RUN_BUDGET_USD: "10" }), /DEFAULT_RUN_BUDGET_USD/);
   assert.throws(() => loadConfig({ EXECUTION: "maybe" }), /EXECUTION/);

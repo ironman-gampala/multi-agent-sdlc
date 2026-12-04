@@ -118,6 +118,7 @@ export function createApp(cfg: Config, store: RunStore, pipeline: Pipeline, auth
   app.get("/api/config", (_req, res) => {
     res.json({
       mode: cfg.llmMode,
+      provider: cfg.provider,
       model: cfg.llmMode === "live" ? cfg.model : "mock",
       execution: cfg.execution,
       maxIdeaChars: cfg.maxIdeaChars,

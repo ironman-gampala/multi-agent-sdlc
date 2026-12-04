@@ -1,6 +1,6 @@
 # Work Orchestrator
 
-Type one raw idea. Four Claude agents take it from idea to a **running app**: they write real code, run real tests and deploy a real container. You watch every step on a live kanban board.
+Type one raw idea. Four AI agents (Google Gemini by default, or Claude) take it from idea to a **running app**: they write real code, run real tests and deploy a real container. You watch every step on a live kanban board.
 
 ```
 IDEA -> Product Manager (Grooming) -> Engineer (Implementation) -> QA (Validation) -> SRE (Deployment)
@@ -23,7 +23,7 @@ Gates, handoff packets and rework limits are enforced in code. A stage cannot be
 - **Database:** SQLite (`DATA_DIR/app.db`) for users, sessions and runs. Generated code lives in `DATA_DIR/workspaces/<run>`.
 - **Approval mode:** tick "Let me approve each stage", and the run pauses at every gate. You can approve, send the stage back with a note, or edit the artifact (for example the PM spec) before approving.
 - **Resume:** runs stopped by a restart, an API error, the budget or the rework limit can be resumed from the stage they were on.
-- **Spend cap:** each run has a budget (default $5, max $25). The cost of every agent call is tracked from real token usage and shown on each card and run. The run stops when the budget is reached, and you can add more budget when you resume.
+- **Spend cap:** each run has a budget (default $5, max $25). The cost of every agent call is computed from real token usage at paid-tier list prices (on Gemini's free tier the real charge is $0) and shown on each card and run. The run stops when the budget is reached, and you can add more budget when you resume.
 - **Live board:** cards move as agents work. Click a card to see its artifact, gate checklist, handoff packet, files and the full output of every real build, test, deploy and smoke check. The run view links to the live app and can stop it.
 - **Report:** each run exports Markdown with the four stage headings, rework loops inline, and a Final Summary.
 
@@ -33,11 +33,11 @@ You need Node 20+ and Docker Desktop running.
 
 ```bash
 npm install
-cp .env.example .env      # put your ANTHROPIC_API_KEY in .env
+cp .env.example .env      # put your GEMINI_API_KEY in .env
 npm run dev               # http://localhost:8080 (set PORT in .env to change)
 ```
 
-Create your account on first visit. Without `ANTHROPIC_API_KEY`, the app uses **simulated agents**. These write a small but real shop app with a real bug on the first try, so you can see the whole real build, test, rework and deploy loop for free. Without Docker, nothing is executed, and results are labelled `[Simulated]`.
+Create your account on first visit. Without an API key, the app uses **simulated agents**. These write a small but real shop app with a real bug on the first try, so you can see the whole real build, test, rework and deploy loop for free. Without Docker, nothing is executed, and results are labelled `[Simulated]`.
 
 ## Configuration
 
@@ -45,9 +45,10 @@ See [.env.example](.env.example). The most important settings:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | empty | Claude API key. Empty means simulated agents |
-| `ANTHROPIC_MODEL` | `claude-opus-5-5` | Model for all agents |
-| `AGENT_EFFORT` | `high` | `low` to `max`. Trades depth for cost and time |
+| `GEMINI_API_KEY` | empty | Google Gemini API key ([get one](https://aistudio.google.com/apikey)). Empty means simulated agents |
+| `GEMINI_MODEL` | `gemini-3.8-flash` | Stable and has a free tier. `gemini-4-hydrogen` or `gemini-4-carbon` are stronger and paid |
+| `AGENT_PROVIDER` | `gemini` if its key is set | `gemini` or `claude` |
+| `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL` | empty / `claude-opus-5-5` | Optional Claude provider |
 | `DEFAULT_RUN_BUDGET_USD` / `MAX_RUN_BUDGET_USD` | `5` / `25` | Per-run spend cap |
 | `EXECUTION` | `docker` | `off` runs nothing |
 | `ALLOWED_DEPENDENCIES` | express, zod, … | npm packages generated apps may use |
@@ -61,7 +62,7 @@ See [.env.example](.env.example). The most important settings:
 docker build -t work-orchestrator .
 docker run -p 8080:8080 -v wo-data:/data \
   -v /var/run/docker.sock:/var/run/docker.sock --user root \
-  -e ANTHROPIC_API_KEY=... work-orchestrator
+  -e GEMINI_API_KEY=... work-orchestrator
 ```
 
 The socket mount lets the app build and run generated apps on the host's Docker. That is root-equivalent access to the host, so only do it on a machine dedicated to this app (see [docs/RUNBOOK.md](docs/RUNBOOK.md)).
@@ -69,7 +70,7 @@ The socket mount lets the app build and run generated apps on the host's Docker.
 ## Tests
 
 ```bash
-npm test             # 22 tests: pipeline paths, budget, approvals, resume, auth, privacy, CSRF, SSE
+npm test             # 26 tests: pipeline paths, budget, approvals, resume, auth, privacy, CSRF, SSE
 npm run test:docker  # real Docker end to end: build, test, rework on a real failing test, deploy, HTTP
 ```
 

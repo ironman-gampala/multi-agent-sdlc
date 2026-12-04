@@ -31,13 +31,14 @@ async function main() {
   }
   const executionOn = !(sandbox instanceof NoSandbox);
 
-  const pipeline = new Pipeline(cfg, store, createRunner(cfg), sandbox, executionOn);
+  const pipeline = new Pipeline(cfg, store, await createRunner(cfg), sandbox, executionOn);
   const app = createApp(cfg, store, pipeline, auth);
 
   const server = app.listen(cfg.port, () => {
     log.info("server.started", {
       port: cfg.port,
       mode: cfg.llmMode,
+      provider: cfg.provider,
       model: cfg.llmMode === "live" ? cfg.model : "mock",
       execution: executionOn ? "docker" : "off",
       users: auth.userCount(),
