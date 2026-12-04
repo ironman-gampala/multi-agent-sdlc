@@ -1,95 +1,140 @@
-# Multi-Agent SDLC
+# multi-agent-sdlc
 
-Type one raw idea. A team of AI agents (Google Gemini by default, Claude optional) takes it from idea to a **running app**: they write real code, run real tests and deploy a real container. You watch them work, and talk to each other, on a live kanban board.
+Give it a one-line product idea. It runs a Product Manager, an Engineer, QA and an SRE as LLM agents, and gives you back a spec, a tested Node.js app, and that app running in a local Docker container.
 
-```
-IDEA -> Product Manager (Grooming) -> Engineer (Implementation) -> QA (Validation) -> SRE (Deployment)
-```
+![Kanban board after a run](docs/images/board.png)
 
-## How the agents work
+## How it works
 
-- **A supervisor agent decides who works next.** It has tools: `assign`, `assign_parallel`, `send_message`, `complete_run`, `block_run`. It reads the state after every move and picks the next one.
-- **The pipeline rules are guardrails in code.** An illegal move is refused, and the supervisor is told why and what is allowed. For example: QA before the Engineer's gate, SRE before a QA PASS, or completing before a release. The rules covered are gate order, verified gates, at most 2 rework cycles per gate, and handoff packets. Refusals show on the board.
-- **Every worker is a tool-using agent.** It plans, calls tools, reads the real results, and keeps going until it decides it is done. Then code checks its finish call:
+A supervisor agent decides which agent works next. Each agent works in a loop: it calls tools, reads the results, and calls its `finish` tool when it thinks it is done. The orchestrator checks that claim against real results before accepting it:
 
-| Agent | Tools | Its finish is accepted only if… |
-|---|---|---|
-| **PM** | `write_spec`, blackboard, messages | the spec has requirement and acceptance-criteria ids, with no failing gate item |
-| **Engineer** | `write_file`, `delete_file`, `run_tests` (Docker), blackboard, messages | the app contract holds **and its latest test run on the current code passed** |
-| **QA** | `write_test_file`, `run_all_tests` (Docker, no network), blackboard, messages | PASS: the latest run of the Engineer's and QA's tests on the current code and tests passed, with no Blocker or Major issue. REJECT: there are findings or a failing run |
-| **SRE** | `deploy`, `smoke_check`, `rollback`, blackboard, messages | READY: a healthy deployment of the QA-passed image, with at least one passing smoke check and none failing |
+- The **PM** writes the spec. It is accepted only if it has requirement ids and acceptance-criteria ids.
+- The **Engineer** writes files and runs `npm test` in Docker. It can only finish once its latest test run on the current code passed.
+- **QA** writes its own black-box tests and runs them with the Engineer's tests, in a container with no network. It can only PASS on a green run of the current code. Otherwise it REJECTs with findings, and the Engineer gets the real test output.
+- The **SRE** deploys the image that QA tested, waits for `/healthz` and runs smoke checks. If they fail, it rolls back.
 
-- **Parallel work.** After the spec, the Engineer builds while QA writes tests from the spec at the same time (QA "prep").
-- **Shared memory and messages.** A blackboard holds the spec, notes and gate status. Agents send each other direct messages (for example "Cart API: POST /api/cart …"), which arrive at the start of the recipient's next turn.
-- **Model per role.** Set `SUPERVISOR_MODEL`, `PM_MODEL`, `ENGINEER_MODEL`, `QA_MODEL` and `SRE_MODEL`. A model id starting with `claude-` runs on Claude, and anything else runs on Gemini.
-- **Limits.** Each agent has a step cap (the Engineer gets 45 tool calls per assignment). Each run has a dollar budget shared by all agents and the supervisor.
+The pipeline rules (stage order, gates verified on the current code version, at most 2 rework cycles per gate, a handoff packet from every stage) are enforced in code. When the supervisor asks for something the rules don't allow, it gets a refusal explaining why.
 
-## What is real
+The Engineer and QA run in parallel: QA writes tests from the spec while the code is being written. Agents share a blackboard (spec, notes, gate status) and can send each other messages. The board shows every tool call, message and supervisor decision.
 
-- **Real files:** the Engineer's files are written to disk.
-- **Real tests:** builds and tests run in Docker with no network, no capabilities, and CPU, memory and process limits.
-- **Real deploy:** SRE deploys the exact image QA tested as a container on `127.0.0.1`, behind a health check, with smoke checks and automatic rollback (blue/green).
+![Run details: supervisor decisions and agent messages](docs/images/run-drawer.png)
 
-## Features
+[ARCHITECTURE.md](ARCHITECTURE.md) covers the design in detail, with diagrams.
 
-- **Accounts:** email and password sign-in (scrypt hashes, HttpOnly session cookies). Each user sees only their own runs. The first account can always sign up; after that, set `ALLOW_SIGNUP=true` to let others join.
-- **Database:** SQLite (`DATA_DIR/app.db`) for users, sessions and runs. Generated code lives in `DATA_DIR/workspaces/<run>`.
-- **Approval mode:** tick "Let me approve each stage", and the run pauses at every gate. You can approve, send the stage back with a note, or edit the artifact (for example the PM spec) before approving.
-- **Resume:** runs stopped by a restart, an API error, the budget or the rework limit can be resumed from the stage they were on.
-- **Spend cap:** each run has a budget (default $5, max $25). The cost of every agent call is computed from real token usage at paid-tier list prices (on Gemini's free tier the real charge is $0) and shown on each card and run. The run stops when the budget is reached, and you can add more budget when you resume.
-- **Live board:** cards move as agents work. Click a card to see its artifact, gate checklist, handoff packet, files and the full output of every real build, test, deploy and smoke check. The run view links to the live app and can stop it.
-- **Report:** each run exports Markdown with the four stage headings, rework loops inline, and a Final Summary.
+## Requirements
 
-## Run it
+- Node.js 20 or newer
+- Docker, with the daemon running (Docker Desktop on macOS). Without Docker, nothing is executed and every result is marked `[Simulated]`.
+- A Gemini API key on a billing-enabled Google Cloud project, or an Anthropic API key. Without a key, the agents are offline mock scripts, which is useful for trying the app out.
 
-You need Node 20+ and Docker Desktop running.
+## Quickstart
 
 ```bash
+git clone https://github.com/ironman-gampala/multi-agent-sdlc.git
+cd multi-agent-sdlc
 npm install
-cp .env.example .env      # put your GEMINI_API_KEY in .env
-npm run dev               # http://localhost:8080 (set PORT in .env to change)
+cp .env.example .env      # then set GEMINI_API_KEY (or ANTHROPIC_API_KEY)
+npm run dev
 ```
 
-Create your account on first visit. Without an API key, the app uses **simulated agents**. These write a small but real shop app with a real bug on the first try, so you can see the whole real build, test, rework and deploy loop for free. Without Docker, nothing is executed, and results are labelled `[Simulated]`.
+Open http://localhost:8080 (or the `PORT` you set). The first account you create becomes the only account, unless `ALLOW_SIGNUP=true`. Type an idea and press **Start pipeline**.
+
+- **Approve each stage:** pauses the run at every gate, so you can approve, send the stage back with a note, or edit the artifact.
+- **Budget:** a spend cap for the run. The run stops as `BLOCKED` when the cap is reached, and you can resume it with more budget.
+- **Run card:** opens the report (Markdown), the generated files, the link to the deployed app, and Resume, Cancel and Stop buttons.
+
+For a production build, run `npm run build && npm start`.
 
 ## Configuration
 
-See [.env.example](.env.example). The most important settings:
+Settings come from environment variables. `.env` in the working directory is loaded at startup, and real environment variables take precedence over it.
 
-| Variable | Default | Purpose |
+| Variable | Default | Notes |
 |---|---|---|
-| `GEMINI_API_KEY` | empty | Google Gemini API key ([get one](https://aistudio.google.com/apikey)). Empty means simulated agents |
-| `SUPERVISOR_MODEL`, `PM_MODEL`, `ENGINEER_MODEL`, `QA_MODEL`, `SRE_MODEL` | `gemini-4-hydrogen`, except the Engineer: `gemini-4-carbon` | Model per role (`claude-…` runs on Claude) |
-| `GEMINI_MODEL` | empty | Fallback for every role left empty |
-| `AGENT_PROVIDER` | `gemini` if its key is set | `gemini` or `claude` |
-| `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL` | empty / `claude-opus-5-5` | Optional Claude provider |
-| `DEFAULT_RUN_BUDGET_USD` / `MAX_RUN_BUDGET_USD` | `5` / `25` | Per-run spend cap |
-| `EXECUTION` | `docker` | `off` runs nothing |
-| `ALLOWED_DEPENDENCIES` | express, zod, … | npm packages generated apps may use |
-| `ALLOW_SIGNUP` | `false` | Allow sign-ups after the first account |
-| `SECURE_COOKIES` | true in production | Requires HTTPS for the session cookie |
-| `DATA_DIR` | `./data` | Database and workspaces |
+| `GEMINI_API_KEY` | | Needed for Gemini models |
+| `ANTHROPIC_API_KEY` | | Needed for Claude models (`ANTHROPIC_AUTH_TOKEN` also works) |
+| `SUPERVISOR_MODEL`, `PM_MODEL`, `QA_MODEL`, `SRE_MODEL` | `gemini-4-hydrogen` | Model per role. Ids starting with `claude-` go to Claude, and anything else goes to Gemini |
+| `ENGINEER_MODEL` | `gemini-4-carbon` | Carbon is not available on Gemini's free tier |
+| `GEMINI_MODEL` | | If set, used for every role you leave empty |
+| `AGENT_PROVIDER` | `gemini`, or `claude` when only `ANTHROPIC_API_KEY` is set | Selects the provider for the defaults above |
+| `ANTHROPIC_MODEL` | `claude-opus-5-5` | Default for every role when the provider is `claude` |
+| `AGENT_EFFORT` | `high` | Claude only: `low`, `medium`, `high`, `xhigh` or `max` |
+| `GEMINI_THINKING_LEVEL` | model default | Gemini only: `low`, `medium` or `high` |
+| `LLM_MODE` | `live` if the configured models have keys, otherwise `mock` | `mock` forces the offline agents |
+| `DEFAULT_RUN_BUDGET_USD` | `5` | Default spend cap per run |
+| `MAX_RUN_BUDGET_USD` | `25` | Highest cap a user can set |
+| `EXECUTION` | `docker` | `off` disables building, testing and deploying |
+| `ALLOWED_DEPENDENCIES` | `express,zod,uuid,cors,helmet,cookie-parser,express-rate-limit` | npm packages generated apps may use |
+| `PORT` | `8080` | |
+| `DATA_DIR` | `./data` | SQLite database and per-run workspaces |
+| `ALLOW_SIGNUP` | `false` | The first account can always sign up |
+| `SECURE_COOKIES` | `true` when `NODE_ENV=production` | Set it when serving over HTTPS |
+| `MAX_CONCURRENT_RUNS` | `2` | Further runs wait in a queue |
+| `MAX_IDEA_CHARS` | `4000` | |
+| `MAX_REWORK_CYCLES` | `2` | Per gate |
+| `LOG_LEVEL` | `info` | Logs are JSON lines on stdout and stderr |
 
-## Docker
+Costs shown in the UI are computed from token usage at paid-tier list prices (`src/cost.ts`). On a free tier, you aren't actually charged.
 
-```bash
-docker build -t multi-agent-sdlc .
-docker run -p 8080:8080 -v wo-data:/data \
-  -v /var/run/docker.sock:/var/run/docker.sock --user root \
-  -e GEMINI_API_KEY=... multi-agent-sdlc
-```
+## What the generated app looks like
 
-The socket mount lets the app build and run generated apps on the host's Docker. That is root-equivalent access to the host, so only do it on a machine dedicated to this app (see [docs/RUNBOOK.md](docs/RUNBOOK.md)).
+Every agent prompt includes the same contract, so the orchestrator can always build and run the result:
+
+- **Runtime:** Node 20, plain JavaScript, `server.js` listening on `$PORT`.
+- **Health check:** `GET /healthz` returns `{"ok":true}`.
+- **Tests:** `node --test` under `test/`.
+- **Dependencies:** only packages from `ALLOWED_DEPENDENCIES`, installed with `--ignore-scripts`.
+- **Storage:** in memory, or JSON files under `$DATA_DIR`.
+
+The orchestrator writes the Dockerfile itself. Generated code lives in `DATA_DIR/workspaces/<run id>/`. Deployed apps listen only on `127.0.0.1`.
 
 ## Tests
 
 ```bash
-npm test             # 25 tests: guardrails, no-fake-pass checks, parallel work, messages, rework, rollback, budget, approvals, resume, auth, SSE
-npm run test:docker  # real Docker end to end: agents build, test, rework on a real failing test, deploy, HTTP
+npm test               # unit and API tests, no Docker or API key needed
+npm run test:docker    # end to end with real Docker: build, a failing QA test, rework, deploy, HTTP check
+npm run typecheck
 ```
 
-## Docs
+CI (`.github/workflows/ci.yml`) runs the typecheck, both test suites and the image build.
 
-- [ARCHITECTURE.md](ARCHITECTURE.md): how the supervisor, agents, guardrails, sandbox and board fit together, with diagrams
-- [docs/DELIVERY.md](docs/DELIVERY.md): this app's own delivery, run through the same four stages
-- [docs/RUNBOOK.md](docs/RUNBOOK.md): deploy, monitor, roll back, security notes
+## Running it in Docker
+
+```bash
+docker build -t multi-agent-sdlc .
+docker run -p 8080:8080 -v mas-data:/data \
+  -v /var/run/docker.sock:/var/run/docker.sock --user root \
+  -e GEMINI_API_KEY=... multi-agent-sdlc
+```
+
+Mounting the Docker socket lets the app build and run generated code on the host. That gives it root-level access to the host, so only do this on a machine dedicated to this app. [docs/RUNBOOK.md](docs/RUNBOOK.md) covers deployment, monitoring, rollback and housekeeping.
+
+## Current status and limitations
+
+- **Live runs:** a live run on Gemini (`gemini-4-hydrogen`) produced, tested and deployed the ecommerce example before the multi-agent rewrite. The current multi-agent version has been verified end to end with the offline agents and real Docker, but not yet with a live model.
+- **Single machine:** SQLite and the local Docker daemon tie the app to one host. Deployed apps run on that host only, so there is no public hosting step.
+- **Parallel work:** only the Engineer and QA prep run in parallel.
+- **Messages:** a message reaches an agent on its next turn. Agents cannot interrupt each other.
+- **Gemini free tier:** keys on the free tier hit per-day request limits quickly, and the Gemini 4 Carbon and Neon models are not available on it at all.
+
+## Project layout
+
+```
+src/
+  server.ts          startup, .env loading, wiring
+  app.ts, auth.ts    HTTP API, SSE, accounts
+  orchestrator.ts    supervisor loop, guardrails, gates, budget, approvals, resume
+  agents/            agent loop, per-role tools, prompts
+  llm/               Gemini, Claude and mock providers (tool calling)
+  sandbox.ts         Docker build, test, deploy, smoke checks
+  workspace.ts       safe file writes for generated code
+  store.ts, db.ts    SQLite storage
+  cost.ts, report.ts pricing, Markdown run reports
+public/              the board (plain JS, no build step)
+test/                node:test suites
+docs/                runbook, delivery write-up, screenshots
+```
+
+## License
+
+`package.json` declares MIT, but there is no LICENSE file in the repository yet.
