@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Work Orchestrator</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="markdown.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <h1>Work Orchestrator</h1>
+      <span class="sub">Idea → PM → Engineer → QA → SRE</span>
+    </div>
+    <span id="mode" class="badge">…</span>
+  </header>
+
+  <section class="intake">
+    <form id="idea-form">
+      <label for="idea">Your raw idea</label>
+      <textarea id="idea" rows="3" placeholder="For example: create an ecommerce site where small shops can list products and take orders" required></textarea>
+      <div class="intake-row">
+        <span id="count" class="muted"></span>
+        <button type="submit" id="start">Start pipeline</button>
+      </div>
+      <p id="form-error" class="error" role="alert" hidden></p>
+    </form>
+  </section>
+
+  <section class="toolbar">
+    <label for="run-filter">Show</label>
+    <select id="run-filter"><option value="">All runs</option></select>
+    <span id="conn" class="muted">connecting…</span>
+  </section>
+
+  <main id="board" class="board" aria-live="polite"></main>
+
+  <div id="drawer" class="drawer" hidden>
+    <div class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+      <div class="drawer-head">
+        <h2 id="drawer-title"></h2>
+        <button id="drawer-close" class="ghost" aria-label="Close">✕</button>
+      </div>
+      <div id="drawer-body" class="drawer-body"></div>
+    </div>
+  </div>
+</body>
+</html>
