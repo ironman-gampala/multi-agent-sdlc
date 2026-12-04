@@ -108,15 +108,18 @@
       cols.idea.push(`<button class="card run" data-run="${r.id}">
         <div class="card-title">${title}</div>
         <div class="card-meta">${pill(RUN_STATUS[r.status] || [r.status, "muted"])} ${budget}</div>
+        ${r.lastDecision ? `<div class="card-note sup">🧭 ${esc(r.lastDecision.allowed ? r.lastDecision.action : `refused: ${r.lastDecision.action}`)}</div>` : ""}
         <meter class="meter" min="0" max="${r.budgetUsd}" high="${r.budgetUsd * 0.8}" value="${Math.min(r.costUsd, r.budgetUsd)}" aria-label="Budget used"></meter>
         ${r.lastEvent ? `<div class="card-note">${esc(r.lastEvent.message)}</div>` : ""}
       </button>`);
       for (const t of r.tasks) {
-        const extra = [t.verdict, t.execPassed + t.execFailed ? `${t.execPassed}✓ ${t.execFailed}✗ runs` : null, t.costUsd ? money(t.costUsd) : null].filter(Boolean).join(" · ");
-        cols[t.stage].push(`<button class="card task ${t.status}" data-run="${r.id}" data-task="${t.id}">
+        const extra = [t.verdict ? t.verdict.replace(/_/g, " ") : null, t.toolCalls ? `${t.toolCalls} tools` : null, t.messages ? `${t.messages} msg` : null, t.execPassed + t.execFailed ? `${t.execPassed}✓ ${t.execFailed}✗ runs` : null, t.costUsd ? money(t.costUsd) : null].filter(Boolean).join(" · ");
+        const note = t.status === "running" && t.lastStep ? `▸ ${t.lastStep.detail}` : t.error || t.reason;
+        cols[t.stage].push(`<button class="card task ${t.status}${t.mode === "prep" ? " prep" : ""}" data-run="${r.id}" data-task="${t.id}">
           <div class="card-title">${title}</div>
-          <div class="card-meta">${pill(TASK_STATUS[t.status] || [t.status, "muted"])} <span class="muted">#${t.attempt}${extra ? " · " + esc(extra) : ""}</span></div>
-          <div class="card-note">${esc(t.error || t.reason)}${t.simulated ? " <em>[Simulated]</em>" : ""}</div>
+          <div class="card-meta">${pill(TASK_STATUS[t.status] || [t.status, "muted"])} <span class="muted">${t.mode === "prep" ? "Prep (parallel)" : "#" + t.attempt}${extra ? " · " + esc(extra) : ""}</span></div>
+          <div class="card-note">${esc(note)}${t.simulated ? " <em>[Simulated]</em>" : ""}</div>
+          <div class="card-model muted">${esc(t.model || "")}</div>
         </button>`);
       }
       if (!["queued", "running", "awaiting_approval"].includes(r.status)) {
@@ -201,15 +204,17 @@
     if (t.userNote) html += `<p class="note">${esc(t.userNote)}</p>`;
     if (t.error) html += `<p class="error">${esc(t.error)}</p>`;
     html += approvalHtml(run, t);
+    if (t.steps && t.steps.length) {
+      html += `<h3>Agent steps (${t.steps.length})</h3><ol class="steps">${t.steps.map((st) => `<li class="${st.kind}${st.ok ? "" : " refused"}"><span class="muted">${new Date(st.at).toLocaleTimeString()}</span> <span class="kind">${esc(st.kind)}</span> ${esc(st.detail)}</li>`).join("")}</ol>`;
+    }
     html += execHtml(t.exec);
     if (t.output) {
       const o = t.output;
-      if (o.releaseStatus) html += `<p><strong>Agent release status:</strong> ${esc(o.releaseStatus.replace(/_/g, " "))}</p>`;
+      if (o.verdict) html += `<p><strong>Gate verdict:</strong> ${o.verdict === "PASS" ? "PASS" : "REJECT (Return to Engineer)"}</p>`;
+      if (o.releaseStatus) html += `<p><strong>Release status:</strong> ${esc(o.releaseStatus.replace(/_/g, " "))}</p>`;
       if (o.findings && o.findings.length) {
-        html += `<h3>Findings</h3><ul>${o.findings.map((f) => `<li><strong>${esc(f.severity || f.category)}</strong>: ${esc(f.title)}${f.reproductionSteps ? `<br><span class="muted">Repro: ${esc(f.reproductionSteps)}</span>` : ""}<br><span class="muted">Fix: ${esc(f.requiredFix)}</span></li>`).join("")}</ul>`;
+        html += `<h3>Findings</h3><ul>${o.findings.map((f) => `<li><strong>${esc(f.severity)}</strong>: ${esc(f.title)}${f.reproductionSteps ? `<br><span class="muted">Repro: ${esc(f.reproductionSteps)}</span>` : ""}<br><span class="muted">Fix: ${esc(f.requiredFix)}</span></li>`).join("")}</ul>`;
       }
-      const files = o.files || o.testFiles;
-      if (files && files.length) html += `<h3>Files written</h3><ul class="files">${files.map((f) => `<li><a href="#" data-file="${esc(f.path)}" data-run="${run.id}">${esc(f.path)}</a></li>`).join("")}</ul>`;
       html += `<h3>Exit gate</h3><ul class="gate">${o.gateChecklist.map((c) => `<li><span class="pill ${c.status === "pass" ? "ok" : c.status === "fail" ? "bad" : "warn"}">${esc(c.status)}</span> ${esc(c.item)} <span class="muted">${esc(c.note)}</span></li>`).join("")}</ul>`;
       html += handoffHtml(o.handoff);
       html += `<h3>Artifact</h3><article class="md">${window.renderMarkdown(o.artifactMarkdown)}</article>`;
@@ -222,7 +227,7 @@
     const [{ run }, { files }] = await Promise.all([api(`/api/runs/${runId}`), api(`/api/runs/${runId}/files`)]);
     const d = run.deployment;
     let html = `<p>${pill(RUN_STATUS[run.status] || [run.status, "muted"])} <span class="muted">${run.mode === "mock" ? "Simulated agents" : esc(run.model)} · execution ${run.execution === "docker" ? "real (Docker)" : "off"} · ${run.approvalMode === "manual" ? "you approve each stage" : "automatic"}</span></p>
-      <p><strong>Spend:</strong> ${money(run.costUsd)} of ${money(run.budgetUsd)}</p>
+      <p><strong>Spend:</strong> ${money(run.costUsd)} of ${money(run.budgetUsd)} <span class="muted">(supervisor ${money(run.supervisorCostUsd)})</span></p>
       <meter class="meter big" min="0" max="${run.budgetUsd}" high="${run.budgetUsd * 0.8}" value="${Math.min(run.costUsd, run.budgetUsd)}" aria-label="Budget used"></meter>`;
     if (d) {
       html += d.stoppedAt
@@ -231,11 +236,21 @@
     }
     const actions = [];
     if (["queued", "running", "awaiting_approval"].includes(run.status)) actions.push(`<button class="danger" data-act="cancel">Cancel run</button>`);
-    if (["interrupted", "failed", "blocked"].includes(run.status) && run.state.next) {
-      actions.push(`<label class="inline">Add budget $ <input type="number" id="extra-budget" min="0" step="0.5" value="${run.costUsd >= run.budgetUsd ? 2 : 0}"></label> <button data-act="resume">Resume at ${esc(STAGE_NAME[run.state.next])}</button>`);
+    if (["interrupted", "failed", "blocked"].includes(run.status)) {
+      actions.push(`<label class="inline">Add budget $ <input type="number" id="extra-budget" min="0" step="0.5" value="${run.costUsd >= run.budgetUsd ? 2 : 0}"></label> <button data-act="resume">Resume</button>`);
     }
     if (actions.length) html += `<div class="row">${actions.join(" ")}</div><p id="run-error" class="error" hidden></p>`;
+    const m = run.models || {};
+    html += `<p class="muted">Models: supervisor ${esc(m.supervisor)}, PM ${esc(m.pm)}, Engineer ${esc(m.engineer)}, QA ${esc(m.qa)}, SRE ${esc(m.sre)}</p>`;
     html += `<h3>Idea</h3><p>${esc(run.idea)}</p>`;
+    if (run.decisions && run.decisions.length) {
+      html += `<h3>Supervisor decisions (${run.decisions.length})</h3><ol class="steps">${run.decisions.map((d) => `<li class="${d.allowed ? "" : "refused"}"><span class="muted">${new Date(d.at).toLocaleTimeString()}</span> ${d.allowed ? "✅" : "⛔"} <strong>${esc(d.action)}</strong> ${esc(d.detail)}${d.reason ? `<br><span class="muted">Refused by the rules: ${esc(d.reason)}</span>` : ""}</li>`).join("")}</ol>`;
+    }
+    if (run.messages && run.messages.length) {
+      html += `<h3>Agent messages (${run.messages.length})</h3><ol class="steps">${run.messages.map((x) => `<li><span class="muted">${new Date(x.at).toLocaleTimeString()}</span> <strong>${esc(x.from)} → ${esc(x.to)}</strong>: ${esc(x.text)}</li>`).join("")}</ol>`;
+    }
+    const notes = (run.blackboard && run.blackboard.notes) || [];
+    if (notes.length) html += `<h3>Blackboard notes</h3><ul>${notes.map((n) => `<li><strong>${esc(n.from)}</strong>: ${esc(n.text)}</li>`).join("")}</ul>`;
     if (run.finalSummary) html += `<h3>Final summary</h3><p>${esc(run.finalSummary)}</p>`;
     html += `<p><a href="/api/runs/${run.id}/report.md" target="_blank" rel="noopener">Open full report (Markdown)</a></p>`;
     if (files.length) html += `<h3>Project files (${files.length})</h3><ul class="files">${files.map((f) => `<li><a href="#" data-file="${esc(f.path)}" data-run="${run.id}">${esc(f.path)}</a> <span class="muted">${(f.size / 1024).toFixed(1)} KB</span></li>`).join("")}</ul>`;
@@ -340,7 +355,8 @@
     $("who").textContent = user.email;
     $("who").hidden = $("logout").hidden = $("mode").hidden = false;
     cfg = await api("/api/config");
-    $("mode").textContent = `${cfg.mode === "live" ? cfg.model : "Simulated agents"} · ${cfg.execution === "docker" ? "Docker execution" : "no execution"}`;
+    $("mode").textContent = `${cfg.mode === "live" ? `${cfg.provider} agents` : "Simulated agents"} · ${cfg.execution === "docker" ? "Docker execution" : "no execution"}`;
+    if (cfg.models) $("mode").title = Object.entries(cfg.models).map(([k, v]) => `${k}: ${v}`).join("\n");
     $("mode").className = `badge ${cfg.mode}`;
     ideaEl.maxLength = cfg.maxIdeaChars;
     $("budget").value = cfg.defaultBudgetUsd;

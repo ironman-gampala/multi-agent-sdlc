@@ -33,12 +33,26 @@ export const DEFAULT_ALLOWED_DEPS = ["express", "zod", "uuid", "cors", "helmet",
 
 export type Provider = "gemini" | "claude";
 
+export type ModelRole = "supervisor" | "pm" | "engineer" | "qa" | "sre";
+
+/** Per-role defaults: the strongest coding model for the Engineer, fast models for the rest. */
+export const GEMINI_DEFAULTS: Record<ModelRole, string> = {
+  supervisor: "gemini-4-hydrogen",
+  pm: "gemini-4-hydrogen",
+  engineer: "gemini-4-carbon",
+  qa: "gemini-4-hydrogen",
+  sre: "gemini-4-hydrogen",
+};
+
+export const providerOf = (model: string): Provider => (model.startsWith("claude") ? "claude" : "gemini");
+
 export interface Config {
   port: number;
   dataDir: string;
   llmMode: LlmMode;
   provider: Provider;
-  model: string;
+  model: string; // the supervisor's model (kept for older code paths)
+  models: Record<ModelRole, string>;
   geminiThinkingLevel: "low" | "medium" | "high" | null;
   effort: Effort;
   execution: "docker" | "off";
@@ -60,14 +74,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const providerRaw = (env.AGENT_PROVIDER || (hasGemini ? "gemini" : hasClaude ? "claude" : "gemini")).toLowerCase();
   if (providerRaw !== "gemini" && providerRaw !== "claude") throw new Error(`Invalid AGENT_PROVIDER=${providerRaw}: expected gemini or claude`);
   const provider = providerRaw as Provider;
-  const hasKey = provider === "gemini" ? hasGemini : hasClaude;
-  const keyName = provider === "gemini" ? "GEMINI_API_KEY" : "ANTHROPIC_API_KEY";
-  const modeRaw = (env.LLM_MODE || (hasKey ? "live" : "mock")).toLowerCase();
+  // Model per role: ROLE_MODEL > GEMINI_MODEL / ANTHROPIC_MODEL > per-role default.
+  const roleKeys: Record<ModelRole, string> = { supervisor: "SUPERVISOR_MODEL", pm: "PM_MODEL", engineer: "ENGINEER_MODEL", qa: "QA_MODEL", sre: "SRE_MODEL" };
+  const models = Object.fromEntries(
+    (Object.keys(roleKeys) as ModelRole[]).map((r) => [
+      r,
+      env[roleKeys[r]] || (provider === "gemini" ? env.GEMINI_MODEL || GEMINI_DEFAULTS[r] : env.ANTHROPIC_MODEL || "claude-opus-5-5"),
+    ]),
+  ) as Record<ModelRole, string>;
+  const needs = new Set(Object.values(models).map(providerOf));
+  const missing = [...needs].filter((p) => (p === "gemini" ? !hasGemini : !hasClaude)).map((p) => (p === "gemini" ? "GEMINI_API_KEY" : "ANTHROPIC_API_KEY"));
+  const modeRaw = (env.LLM_MODE || (missing.length ? "mock" : "live")).toLowerCase();
   if (modeRaw !== "live" && modeRaw !== "mock") {
     throw new Error(`Invalid LLM_MODE=${modeRaw}: expected live or mock`);
   }
-  if (modeRaw === "live" && !hasKey) {
-    throw new Error(`LLM_MODE=live with AGENT_PROVIDER=${provider} needs ${keyName}`);
+  if (modeRaw === "live" && missing.length) {
+    throw new Error(`LLM_MODE=live needs ${missing.join(" and ")} for the configured models (${Object.entries(models).map(([k, v]) => `${k}=${v}`).join(", ")})`);
   }
   const thinking = (env.GEMINI_THINKING_LEVEL || "").toLowerCase();
   if (thinking && !["low", "medium", "high"].includes(thinking)) throw new Error(`Invalid GEMINI_THINKING_LEVEL=${thinking}: expected low, medium or high`);
@@ -89,7 +111,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     dataDir: env.DATA_DIR || "./data",
     llmMode: modeRaw,
     provider,
-    model: provider === "gemini" ? env.GEMINI_MODEL || "gemini-4-hydrogen" : env.ANTHROPIC_MODEL || "claude-opus-5-5",
+    model: models.supervisor,
+    models,
     geminiThinkingLevel: (thinking || null) as Config["geminiThinkingLevel"],
     effort,
     execution,

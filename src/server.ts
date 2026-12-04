@@ -5,9 +5,9 @@ import { Auth } from "./auth.js";
 import { loadConfig } from "./config.js";
 import { openDb } from "./db.js";
 import { log, setLogLevel } from "./logger.js";
-import { Pipeline } from "./pipeline.js";
+import { Orchestrator } from "./orchestrator.js";
 import { RunStore } from "./store.js";
-import { createRunner } from "./agents/runner.js";
+import { createProviders } from "./llm/index.js";
 import { DockerSandbox, NoSandbox, type Sandbox } from "./sandbox.js";
 
 async function main() {
@@ -31,15 +31,14 @@ async function main() {
   }
   const executionOn = !(sandbox instanceof NoSandbox);
 
-  const pipeline = new Pipeline(cfg, store, await createRunner(cfg), sandbox, executionOn);
+  const pipeline = new Orchestrator(cfg, store, await createProviders(cfg), sandbox, executionOn);
   const app = createApp(cfg, store, pipeline, auth);
 
   const server = app.listen(cfg.port, () => {
     log.info("server.started", {
       port: cfg.port,
       mode: cfg.llmMode,
-      provider: cfg.provider,
-      model: cfg.llmMode === "live" ? cfg.model : "mock",
+      models: cfg.llmMode === "live" ? cfg.models : "mock",
       execution: executionOn ? "docker" : "off",
       users: auth.userCount(),
       signupOpen: auth.signupOpen(),

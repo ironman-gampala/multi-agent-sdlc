@@ -1,9 +1,17 @@
 import { spawn } from "node:child_process";
-import type { SmokeCheck } from "./agents/schemas.js";
 import { log } from "./logger.js";
 import type { Deployment, ExecResult } from "./types.js";
 
 const MAX_OUTPUT = 12_000;
+
+export interface SmokeCheck {
+  name: string;
+  method: "GET" | "POST" | "PATCH" | "DELETE";
+  path: string;
+  jsonBody: string | null;
+  expectStatus: number;
+  expectBodyContains: string | null;
+}
 
 /** Runs a command with a timeout and keeps the tail of its combined output. */
 export function exec(cmd: string, args: string[], opts: { timeoutMs: number; label: string; signal?: AbortSignal }): Promise<ExecResult> {
@@ -124,7 +132,7 @@ export class DockerSandbox implements Sandbox {
         const res = await fetch(`${d.url}${c.path}`, {
           method: c.method,
           headers: c.jsonBody ? { "Content-Type": "application/json" } : undefined,
-          body: c.method === "POST" && c.jsonBody ? c.jsonBody : undefined,
+          body: c.method !== "GET" && c.jsonBody ? c.jsonBody : undefined,
           signal: AbortSignal.timeout(10_000),
         });
         const body = (await res.text()).slice(0, 2000);

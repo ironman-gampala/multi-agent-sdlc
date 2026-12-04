@@ -1,21 +1,34 @@
 # Work Orchestrator
 
-Type one raw idea. Four AI agents (Google Gemini by default, or Claude) take it from idea to a **running app**: they write real code, run real tests and deploy a real container. You watch every step on a live kanban board.
+Type one raw idea. A team of AI agents (Google Gemini by default, Claude optional) takes it from idea to a **running app**: they write real code, run real tests and deploy a real container. You watch them work, and talk to each other, on a live kanban board.
 
 ```
 IDEA -> Product Manager (Grooming) -> Engineer (Implementation) -> QA (Validation) -> SRE (Deployment)
 ```
 
+## How the agents work
+
+- **A supervisor agent decides who works next.** It has tools: `assign`, `assign_parallel`, `send_message`, `complete_run`, `block_run`. It reads the state after every move and picks the next one.
+- **The pipeline rules are guardrails in code.** An illegal move is refused, and the supervisor is told why and what is allowed. For example: QA before the Engineer's gate, SRE before a QA PASS, or completing before a release. The rules covered are gate order, verified gates, at most 2 rework cycles per gate, and handoff packets. Refusals show on the board.
+- **Every worker is a tool-using agent.** It plans, calls tools, reads the real results, and keeps going until it decides it is done. Then code checks its finish call:
+
+| Agent | Tools | Its finish is accepted only if… |
+|---|---|---|
+| **PM** | `write_spec`, blackboard, messages | the spec has requirement and acceptance-criteria ids, with no failing gate item |
+| **Engineer** | `write_file`, `delete_file`, `run_tests` (Docker), blackboard, messages | the app contract holds **and its latest test run on the current code passed** |
+| **QA** | `write_test_file`, `run_all_tests` (Docker, no network), blackboard, messages | PASS: the latest run of the Engineer's and QA's tests on the current code and tests passed, with no Blocker or Major issue. REJECT: there are findings or a failing run |
+| **SRE** | `deploy`, `smoke_check`, `rollback`, blackboard, messages | READY: a healthy deployment of the QA-passed image, with at least one passing smoke check and none failing |
+
+- **Parallel work.** After the spec, the Engineer builds while QA writes tests from the spec at the same time (QA "prep").
+- **Shared memory and messages.** A blackboard holds the spec, notes and gate status. Agents send each other direct messages (for example "Cart API: POST /api/cart …"), which arrive at the start of the recipient's next turn.
+- **Model per role.** Set `SUPERVISOR_MODEL`, `PM_MODEL`, `ENGINEER_MODEL`, `QA_MODEL` and `SRE_MODEL`. A model id starting with `claude-` runs on Claude, and anything else runs on Gemini.
+- **Limits.** Each agent has a step cap (the Engineer gets 45 tool calls per assignment). Each run has a dollar budget shared by all agents and the supervisor.
+
 ## What is real
 
-| Stage | What happens |
-|---|---|
-| **Product Manager** | Writes the spec: scope, requirements and Given/When/Then acceptance criteria. |
-| **Engineer** | Writes the app as real files in a per-run workspace. The orchestrator checks them against an app contract (Node 20, `server.js`, `/healthz`, an npm dependency allowlist, no install scripts). |
-| **QA** | Writes its own black-box tests. The orchestrator builds a Docker image and runs the Engineer's tests and QA's tests in it with **no network**, no capabilities, and CPU, memory and process limits. A failing run goes to a QA triage step, which separates product bugs from mistakes in QA's own tests. Real failures go back to the Engineer with the test output. |
-| **SRE** | Writes the rollout and observability plan and smoke checks. The orchestrator **deploys the image that QA tested** as a container on `127.0.0.1`, waits for `/healthz`, and runs the smoke checks. If anything fails, it removes the new container and the previous version keeps serving (blue/green with automatic rollback). |
-
-Gates, handoff packets and rework limits are enforced in code. A stage cannot be skipped, and each gate allows at most 2 rework cycles (`MAX_REWORK_CYCLES`).
+- **Real files:** the Engineer's files are written to disk.
+- **Real tests:** builds and tests run in Docker with no network, no capabilities, and CPU, memory and process limits.
+- **Real deploy:** SRE deploys the exact image QA tested as a container on `127.0.0.1`, behind a health check, with smoke checks and automatic rollback (blue/green).
 
 ## Features
 
@@ -46,7 +59,8 @@ See [.env.example](.env.example). The most important settings:
 | Variable | Default | Purpose |
 |---|---|---|
 | `GEMINI_API_KEY` | empty | Google Gemini API key ([get one](https://aistudio.google.com/apikey)). Empty means simulated agents |
-| `GEMINI_MODEL` | `gemini-4-hydrogen` | Fast, good at coding, has a free tier. `gemini-3.8-flash` is cheaper; `gemini-4-carbon` is strongest (paid only) |
+| `SUPERVISOR_MODEL`, `PM_MODEL`, `ENGINEER_MODEL`, `QA_MODEL`, `SRE_MODEL` | `gemini-4-hydrogen`, except the Engineer: `gemini-4-carbon` | Model per role (`claude-…` runs on Claude) |
+| `GEMINI_MODEL` | empty | Fallback for every role left empty |
 | `AGENT_PROVIDER` | `gemini` if its key is set | `gemini` or `claude` |
 | `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL` | empty / `claude-opus-5-5` | Optional Claude provider |
 | `DEFAULT_RUN_BUDGET_USD` / `MAX_RUN_BUDGET_USD` | `5` / `25` | Per-run spend cap |
@@ -70,8 +84,8 @@ The socket mount lets the app build and run generated apps on the host's Docker.
 ## Tests
 
 ```bash
-npm test             # 26 tests: pipeline paths, budget, approvals, resume, auth, privacy, CSRF, SSE
-npm run test:docker  # real Docker end to end: build, test, rework on a real failing test, deploy, HTTP
+npm test             # 25 tests: guardrails, no-fake-pass checks, parallel work, messages, rework, rollback, budget, approvals, resume, auth, SSE
+npm run test:docker  # real Docker end to end: agents build, test, rework on a real failing test, deploy, HTTP
 ```
 
 ## Docs

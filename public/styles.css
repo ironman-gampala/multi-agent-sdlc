@@ -169,3 +169,14 @@ ul.files { padding-left: 18px; }
 .timeline li.user { color: var(--accent); }
 
 [hidden] { display: none !important; }
+
+/* ---- multi-agent: steps, decisions, messages ---- */
+ol.steps { padding-left: 18px; font-size: 12px; }
+ol.steps li { margin: 3px 0; overflow-wrap: anywhere; }
+ol.steps li.refused { color: var(--bad); }
+ol.steps li.message { color: var(--accent); }
+ol.steps li.guardrail { color: var(--ok); }
+ol.steps .kind { font-family: ui-monospace, Menlo, monospace; font-size: 11px; background: var(--col); border-radius: 4px; padding: 0 4px; }
+.card.task.prep { border-left-style: dashed; }
+.card-model { font-size: 11px; margin-top: 2px; }
+.card-note.sup { color: var(--accent); }

@@ -3,11 +3,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { loadConfig, type Config } from "../src/config.js";
 import { openDb, type DB } from "../src/db.js";
-import { Pipeline } from "../src/pipeline.js";
+import { Orchestrator } from "../src/orchestrator.js";
+import type { LlmProvider } from "../src/llm/types.js";
+import { MockProvider } from "../src/llm/mock.js";
 import { RunStore } from "../src/store.js";
-import type { AgentRunner } from "../src/agents/runner.js";
-import type { SmokeCheck } from "../src/agents/schemas.js";
-import type { Sandbox } from "../src/sandbox.js";
+import type { Sandbox, SmokeCheck } from "../src/sandbox.js";
 import type { Deployment, ExecResult, Run } from "../src/types.js";
 import { setLogLevel } from "../src/logger.js";
 
@@ -63,13 +63,13 @@ export class FakeSandbox implements Sandbox {
   async removeImage() {}
 }
 
-export async function setup(runner: AgentRunner, over: Partial<Config> = {}, opts: { sandbox?: Sandbox; executionOn?: boolean; db?: DB; dir?: string } = {}) {
+export async function setup(provider: LlmProvider = new MockProvider(0), over: Partial<Config> = {}, opts: { sandbox?: Sandbox; executionOn?: boolean; db?: DB; dir?: string } = {}) {
   const dir = opts.dir ?? (await mkdtemp(path.join(tmpdir(), "wo-")));
   const cfg = { ...loadConfig({ LLM_MODE: "mock", DATA_DIR: dir }), ...over };
   const db = opts.db ?? openDb(":memory:");
   const store = new RunStore(db);
   const sandbox = opts.sandbox ?? new FakeSandbox();
-  const pipeline = new Pipeline(cfg, store, runner, sandbox, opts.executionOn ?? true);
+  const pipeline = new Orchestrator(cfg, store, () => provider, sandbox, opts.executionOn ?? true);
   const userId = addUser(db, `u${Math.random().toString(36).slice(2, 8)}@example.com`);
   return { cfg, store, dir, db, sandbox: sandbox as FakeSandbox, pipeline, userId };
 }
