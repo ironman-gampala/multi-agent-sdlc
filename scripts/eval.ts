@@ -27,6 +27,7 @@ import { loadSecrets } from "../src/redact.js";
 import { DockerSandbox, NoSandbox, type Sandbox } from "../src/sandbox.js";
 import { RunStore } from "../src/store.js";
 import { Tracer, exportConfigFromEnv } from "../src/tracing.js";
+import { LangSmithExporter, langSmithConfigFromEnv } from "../src/langsmith.js";
 import type { Deployment, Run } from "../src/types.js";
 import { Workspace } from "../src/workspace.js";
 
@@ -87,7 +88,8 @@ async function main() {
   const docker = new DockerSandbox();
   const executionOn = cfg.execution === "docker" && (await docker.available());
   const sandbox: Sandbox = executionOn ? docker : new NoSandbox();
-  const tracer = new Tracer(db, exportConfigFromEnv(process.env), "multi-agent-sdlc-eval");
+  const ls = langSmithConfigFromEnv(process.env);
+  const tracer = new Tracer(db, exportConfigFromEnv(process.env), "multi-agent-sdlc-eval", ls ? [new LangSmithExporter({ ...ls, project: `${ls.project}-evals` })] : []);
   const providerFor = await createProviders(cfg);
   const orch = new Orchestrator(cfg, store, providerFor, sandbox, executionOn, tracer);
   const judgeModel = live ? process.env.JUDGE_MODEL || cfg.models.supervisor : "mock";

@@ -54,6 +54,7 @@ export interface Config {
   model: string; // the supervisor's model (kept for older code paths)
   models: Record<ModelRole, string>;
   geminiThinkingLevel: "low" | "medium" | "high" | null;
+  modelSdk: "native" | "langchain"; // how model calls are made: vendor SDKs, or LangChain chat models
   effort: Effort;
   execution: "docker" | "off";
   allowedDeps: string[];
@@ -93,6 +94,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   const thinking = (env.GEMINI_THINKING_LEVEL || "").toLowerCase();
   if (thinking && !["low", "medium", "high"].includes(thinking)) throw new Error(`Invalid GEMINI_THINKING_LEVEL=${thinking}: expected low, medium or high`);
+  const modelSdk = (env.MODEL_SDK || "native").toLowerCase();
+  if (modelSdk !== "native" && modelSdk !== "langchain") throw new Error(`Invalid MODEL_SDK=${modelSdk}: expected native or langchain`);
   const effort = (env.AGENT_EFFORT || "high") as Effort;
   if (!EFFORTS.includes(effort)) throw new Error(`Invalid AGENT_EFFORT=${effort}`);
   const level = (env.LOG_LEVEL || "info") as Config["logLevel"];
@@ -114,6 +117,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     model: models.supervisor,
     models,
     geminiThinkingLevel: (thinking || null) as Config["geminiThinkingLevel"],
+    modelSdk: modelSdk as Config["modelSdk"],
     effort,
     execution,
     allowedDeps,
