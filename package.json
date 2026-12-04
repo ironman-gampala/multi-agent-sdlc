@@ -1,5 +1,5 @@
 {
-  "name": "work-orchestrator",
+  "name": "multi-agent-sdlc",
   "version": "0.1.0",
   "main": "dist/server.js",
   "scripts": {

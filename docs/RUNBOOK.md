@@ -10,7 +10,7 @@
 
 ## Deploy
 
-1. Build from a tagged commit: `docker build -t work-orchestrator:<git-sha> .`
+1. Build from a tagged commit: `docker build -t multi-agent-sdlc:<git-sha> .`
 2. Put secrets in the host's secret store, never in the image or the repo: `GEMINI_API_KEY` (or `ANTHROPIC_API_KEY`).
 3. Mount a persistent volume at `/data` (SQLite database and workspaces) and the Docker socket (see above).
 4. Put it behind HTTPS and set `SECURE_COOKIES=true`.

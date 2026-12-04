@@ -1,4 +1,4 @@
-# Work Orchestrator
+# Multi-Agent SDLC
 
 Type one raw idea. A team of AI agents (Google Gemini by default, Claude optional) takes it from idea to a **running app**: they write real code, run real tests and deploy a real container. You watch them work, and talk to each other, on a live kanban board.
 
@@ -73,10 +73,10 @@ See [.env.example](.env.example). The most important settings:
 ## Docker
 
 ```bash
-docker build -t work-orchestrator .
+docker build -t multi-agent-sdlc .
 docker run -p 8080:8080 -v wo-data:/data \
   -v /var/run/docker.sock:/var/run/docker.sock --user root \
-  -e GEMINI_API_KEY=... work-orchestrator
+  -e GEMINI_API_KEY=... multi-agent-sdlc
 ```
 
 The socket mount lets the app build and run generated apps on the host's Docker. That is root-equivalent access to the host, so only do it on a machine dedicated to this app (see [docs/RUNBOOK.md](docs/RUNBOOK.md)).
