@@ -101,24 +101,14 @@ Each run records one trace: the run, the supervisor, each agent assignment, and 
 ## Evals
 
 ```bash
-npm run eval                       # 3 cases, offline agents, real Docker if available (free)
-npm run eval -- --live             # the models configured in .env (costs money)
-npm run eval -- --case ecommerce --min 70
+npm run eval                                  # harness check: mock agents, real Docker (free)
+npm run eval -- --live --repeat 3             # quality: your models from .env, 3 runs per case
+npm run eval -- --live --baseline evals/results/<earlier>.json   # exit 1 on regression
 ```
 
-Each case in [evals/cases.json](evals/cases.json) runs through the full pipeline. The deployed app is then probed over HTTP, and the run is scored out of 100 from what happened (`src/evals.ts`):
+There are 8 cases (3 dev, 2 held-out, 3 adversarial) with 37 **hidden acceptance criteria** that the agents never see. After each run, a separate **judge agent** (`JUDGE_MODEL`) tests the deployed app against those criteria over HTTP. Every PASS has to cite a request it actually made, or a file it actually read, and code enforces that. Reports give release rate, hidden-criteria pass rate (mean ± sd across repeats), rubric grades for spec, tests, code and security, first-try gate pass rate per stage, rework, cost and time, plus a comparison with a baseline.
 
-| Part | Points |
-|---|---|
-| Release | 35 if really deployed, 20 if only simulated |
-| HTTP probes passed | 20 |
-| Final QA run green | 15 |
-| Rework efficiency | 10 |
-| Agent reliability (errors, refused tool calls) | 10 |
-| Complete handoff packets | 5 |
-| Cost against budget | 5 |
-
-Results go to `evals/results/<timestamp>.md` and `.json`. `--min` makes the command exit non-zero below a threshold, so it can gate CI.
+With the mock agents, evals only check that the machinery works. They say nothing about model quality. See [evals/README.md](evals/README.md) for the method and its limits.
 
 ## Security
 
@@ -174,10 +164,10 @@ src/
   store.ts, db.ts    SQLite storage
   cost.ts, report.ts pricing, Markdown run reports
   tracing.ts         spans in SQLite, OTLP/Langfuse export
-  evals.ts           eval metrics and scoring
+  evals.ts, judge.ts eval metrics, judge agent
   redact.ts          secret redaction
 scripts/eval.ts      eval runner
-evals/cases.json     eval cases
+evals/              eval cases and method
 public/              the board (plain JS, no build step)
 test/                node:test suites
 docs/                runbook, delivery write-up, screenshots

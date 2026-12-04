@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Tracer, exportConfigFromEnv } from "../src/tracing.js";
-import { metricsFor, score } from "../src/evals.js";
+import { compareToBaseline, metricsFor, stat, summarizeCase } from "../src/evals.js";
+import { judgeRun } from "../src/judge.js";
+import { MockProvider, call, type Script } from "../src/llm/mock.js";
 import { setup, waitDone } from "./helpers.js";
 
 test("a run produces a trace: run → supervisor → agents → model calls, tool calls and sandbox commands", async () => {
@@ -69,16 +71,69 @@ test("traces export as OTLP/HTTP JSON, with Langfuse auth when its keys are set"
   }
 });
 
-test("eval scoring comes from what happened in the run", async () => {
+test("eval metrics come from the run record; repeats give mean and spread; baselines catch regressions", async () => {
   const { store, pipeline, userId } = await setup();
   const run = await waitDone(store, pipeline.createRun(userId, "idea").id);
-  const m = metricsFor(run, [{ name: "health", passed: true, detail: "200" }, { name: "home", passed: false, detail: "404" }], 1);
+  const judge = {
+    criteria: [
+      { id: "C1", verdict: "pass" as const, note: "", evidence: ["1"] },
+      { id: "C2", verdict: "fail" as const, note: "", evidence: ["2"] },
+      { id: "C3", verdict: "unclear" as const, note: "", evidence: [] },
+      { id: "C4", verdict: "pass" as const, note: "", evidence: ["spec"] },
+    ],
+    rubric: { spec: 4, tests: 3, code: 4, security: 2, notes: "" },
+    requests: [],
+    costUsd: 0.05,
+    model: "judge-model",
+    error: null,
+  };
+  const m = metricsFor(run, [{ name: "health", passed: true, detail: "200" }], 1, judge);
   assert.equal(m.reallyDeployed, true);
+  assert.equal(m.criteriaPassRate, 0.5);
+  assert.equal(m.criteriaUnclear, 1);
   assert.equal(m.finalTestsGreen, true);
-  assert.equal(m.reworkCycles, 1);
-  assert.equal(m.supervisorRefusals, 1);
-  const s = score(m);
-  assert.deepEqual(s.parts, { release: 35, probes: 10, tests: 15, rework: 8, reliability: 10, handoffs: 5, cost: 5 });
-  assert.equal(s.total, 88);
-  assert.equal(score({ ...m, released: false, reallyDeployed: false, finalTestsGreen: false }).parts.release, 0);
+  assert.deepEqual(m.reworkCycles, { qa: 1, sre: 0, pm: 0 });
+  assert.equal(m.stages.pm.firstTryPass, true);
+  assert.equal(m.stages.qa.firstTryPass, false, "QA rejected on its first validation");
+  assert.equal(m.stages.engineer.attempts, 2);
+  assert.equal(m.judgeCostUsd, 0.05);
+
+  const c = { id: "x", split: "dev" as const, expect: "release" as const, idea: "x", criteria: [], probes: [] };
+  const s = summarizeCase(c, [m, { ...m, criteriaPassRate: 1, released: false }]);
+  assert.equal(s.releaseRate, 0.5);
+  assert.equal(s.passAtK, true);
+  assert.equal(s.criteriaPassRate.mean, 0.75);
+  assert.equal(s.criteriaPassRate.sd, 0.354);
+  assert.equal(s.firstTryPass.qa, 0);
+  assert.deepEqual(stat([1, 2, 3]), { n: 3, mean: 2, sd: 1, min: 1, max: 3 });
+
+  const worse = { ...s, releaseRate: 0.2, criteriaPassRate: { ...s.criteriaPassRate, mean: 0.5 }, costUsd: { ...s.costUsd, mean: 1 } };
+  const base = { ...s, costUsd: { ...s.costUsd, mean: 0.5 } };
+  const regs = compareToBaseline([worse], [base]).map((r) => r.metric);
+  assert.deepEqual(regs.sort(), ["costUsd", "criteriaPassRate", "releaseRate"]);
+  assert.deepEqual(compareToBaseline([base], [base]), []);
+});
+
+test("the judge must back every PASS with evidence it actually gathered", async () => {
+  const { store, pipeline, userId, dir } = await setup();
+  const run = await waitDone(store, pipeline.createRun(userId, "idea").id);
+  // A judge that first claims passes with made-up evidence, then gathers real evidence.
+  const judge: Script = function* () {
+    yield call("finish", { criteria: [{ id: "C1", verdict: "pass", evidence: ["7"], note: "trust me" }], rubric: { spec: 5, tests: 5, code: 5, security: 5, notes: "" } });
+    const r = (yield call("http_request", { method: "GET", path: "/api/products", jsonBody: null, asAdmin: false })) as any;
+    yield call("finish", { criteria: [{ id: "C1", verdict: "pass", evidence: [String(r[0].result.requestId)], note: "200 with products" }], rubric: { spec: 4, tests: 3, code: 4, security: 3, notes: "" } });
+  };
+  // The fake sandbox's URL has no server behind it, so stand one up for the judge to call.
+  const app = createServer((_q, res) => res.end('{"products":[{"id":"p1"}]}')).listen(0);
+  run.deployment = { ...run.deployment!, url: `http://127.0.0.1:${(app.address() as AddressInfo).port}` };
+  const result = await judgeRun({ run, criteria: [{ id: "C1", text: "products are listed" }], dataDir: dir, provider: new MockProvider(0, { judge }), model: "mock" });
+  app.close();
+  assert.equal(result.error, null);
+  assert.equal(result.criteria[0].verdict, "pass");
+  assert.equal(result.requests.length, 1);
+  assert.equal(result.requests[0].status, 200);
+  // With no deployment, http_request is refused and the mock judge leaves everything unclear.
+  const noDeploy = { ...run, deployment: null };
+  const r2 = await judgeRun({ run: noDeploy, criteria: [{ id: "C1", text: "x" }, { id: "C2", text: "y" }], dataDir: dir, provider: new MockProvider(0), model: "mock" });
+  assert.deepEqual(r2.criteria.map((c) => c.verdict), ["unclear", "unclear"]);
 });
