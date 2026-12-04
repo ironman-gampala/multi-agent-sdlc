@@ -3,6 +3,12 @@ import type { DB } from "./db.js";
 import { log } from "./logger.js";
 import { redactDeep } from "./redact.js";
 
+/** Anything that wants every finished span (for example the LangSmith exporter). */
+export interface SpanSink {
+  onSpan(s: SpanRecord): void;
+  flush(): Promise<void>;
+}
+
 // Tracing for every run: one span for the run, one per agent assignment, one
 // per model call, tool call and sandbox command. Spans are stored in SQLite
 // (shown on the board) and, when configured, exported as OTLP/HTTP JSON to any
@@ -66,6 +72,7 @@ export class Tracer {
     private db: DB | null,
     private exporter: ExportConfig | null = null,
     private serviceName = "multi-agent-sdlc",
+    private sinks: SpanSink[] = [],
   ) {
     if (exporter) {
       this.timer = setInterval(() => void this.flush(), 5000);
@@ -74,7 +81,7 @@ export class Tracer {
   }
 
   get exporting() {
-    return Boolean(this.exporter);
+    return Boolean(this.exporter) || this.sinks.length > 0;
   }
 
   /** One trace per run, stable across resumes (derived once and kept in memory; new process = new trace). */
@@ -122,6 +129,13 @@ export class Tracer {
     if (this.exporter) {
       this.queue.push(rec);
       if (this.queue.length >= 200) void this.flush();
+    }
+    for (const sink of this.sinks) {
+      try {
+        sink.onSpan(rec);
+      } catch (err) {
+        log.warn("trace.sink_failed", { err: String(err) });
+      }
     }
   }
 
@@ -193,5 +207,6 @@ export class Tracer {
   async shutdown() {
     if (this.timer) clearInterval(this.timer);
     await this.flush();
+    await Promise.allSettled(this.sinks.map((k) => k.flush()));
   }
 }

@@ -12,6 +12,7 @@ import { ROLE_TITLE, type Actor, type Blackboard, type Deployment, type Role, ty
 import { LlmError, type Conversation, type LlmProvider, type ToolCall, type Turn } from "./llm/types.js";
 import { Finished, ToolRefusal, runLoop, tool, toolDef, type AgentTool, type LoopHooks } from "./agents/agent.js";
 import { PIPELINE_RULES, ROLE_PROMPTS, SUPERVISOR_PROMPT, appContract } from "./agents/prompts.js";
+import { runGraph } from "./graph.js";
 import { engineerTools, pmTools, qaPrepTools, qaTools, sreTools, type RoleContext } from "./agents/roles.js";
 
 const now = () => new Date().toISOString();
@@ -718,37 +719,54 @@ export class Orchestrator {
 
   private async executeInner(run: Run, signal: AbortSignal, supSpan: SpanHandle): Promise<void> {
     try {
-      const tools = this.supervisorTools(run, signal, supSpan);
+      // The supervisor's tool definitions (what the model can call). Moves are executed by the LangGraph graph in src/graph.ts.
+      const defs = this.supervisorTools(run, signal, supSpan).map(toolDef);
       const model = run.models.supervisor;
-      const conversation = this.traced(run, supSpan, this.providerFor(model).start({ role: "supervisor", model, system: SUPERVISOR_PROMPT, tools: tools.map(toolDef), maxOutputTokens: 8192 }), model);
+      const conversation = this.traced(run, supSpan, this.providerFor(model).start({ role: "supervisor", model, system: SUPERVISOR_PROMPT, tools: defs, maxOutputTokens: 8192 }), model);
       const resumed = run.tasks.length > 0;
-      const kickoff = `<raw_idea>\n${run.idea}\n</raw_idea>\n\n${resumed ? "The run is resuming. Continue from the current state.\n\n" : ""}${this.stateSummary(run)}\n\nDecide the next move.`;
-      const result = await runLoop<{ kind: "complete" | "block"; summary: string }>({
-        conversation,
-        kickoff,
-        tools,
-        maxSteps: MAX_STEPS.supervisor,
-        signal,
-        hooks: {
-          beforeTurn: () => this.checkBudget(run),
-          onTurn: (_t, usage, m) => {
-            this.charge(run, null, usage, m);
+      const outcome = await runGraph(
+        {
+          maxTurns: MAX_STEPS.supervisor,
+          kickoff: () => `<raw_idea>\n${run.idea}\n</raw_idea>\n\n${resumed ? "The run is resuming. Continue from the current state.\n\n" : ""}${this.stateSummary(run)}\n\nDecide the next move.`,
+          stateSummary: () => this.stateSummary(run),
+          refuse: (agent, mode) => this.refuse(run, agent, mode),
+          releaseAccepted: () => run.blackboard.gates.sre,
+          record: (action, detail, reason) => {
+            run.decisions.push({ at: now(), action, detail: detail.slice(0, 500), allowed: !reason, reason });
+            this.event(run, "supervisor", reason ? `Supervisor tried ${action} (${detail.slice(0, 120)}): refused, ${reason}` : `Supervisor: ${action} ${detail.slice(0, 200)}`);
             this.store.save(run);
           },
-          onTool: (call, ok, result, ms) =>
-            this.tracer.span(run.id, "tool", call.name, supSpan, Date.now() - ms, Date.now(), ok ? "ok" : "error", { "tool.name": call.name, "tool.args": JSON.stringify(call.args), "tool.result": typeof result === "string" ? result : JSON.stringify(result ?? null), "tool.refused": !ok }),
-          onText: (text) => {
-            this.event(run, "supervisor", `Supervisor: ${text.slice(0, 300)}`);
+          toolSpan: (call, ok, result) =>
+            this.tracer.span(run.id, "tool", call.name, supSpan, Date.now(), Date.now(), ok ? "ok" : "error", { "tool.name": call.name, "tool.args": JSON.stringify(call.args), "tool.result": result, "tool.refused": !ok }),
+          message: (to, text) => this.message(run, "supervisor", to, text),
+          runAgent: (job) => this.runAgent(run, job.agent, job.mode, job.instructions, signal, supSpan),
+          supervisorTurn: async (input) => {
+            if (signal.aborted) throw new LlmError("Cancelled", false);
+            this.checkBudget(run);
+            let turn: Turn;
+            try {
+              turn = await conversation.next(input, signal);
+            } catch (err) {
+              if (err instanceof LlmError) this.charge(run, null, err.usage, err.model);
+              throw err;
+            }
+            this.charge(run, null, turn.usage, turn.model);
+            if (turn.text.trim()) this.event(run, "supervisor", `Supervisor: ${turn.text.slice(0, 300)}`);
             this.store.save(run);
+            return turn;
           },
-          takeInbox: () => null,
         },
-      });
-      if (result.status !== "finished") throw new BlockedError(`The supervisor stopped without finishing (${result.status}).`);
-      if (result.output.kind === "block") throw new BlockedError(`Supervisor blocked the run: ${result.output.summary}`);
+        signal,
+      );
+      if (outcome.kind === "error") throw Object.assign(new Error("agent node failed"), { errors: outcome.errors });
+      if (outcome.kind === "paused") throw new Paused();
+      if (outcome.kind === "block") throw new BlockedError(`Supervisor blocked the run: ${outcome.summary}`);
       this.finalize(run);
       this.store.save(run);
-    } catch (err) {
+    } catch (caught) {
+      // Parallel graph nodes that fail together arrive as one aggregate error; use the most telling one.
+      const many = (caught as { errors?: unknown[] })?.errors;
+      const err = Array.isArray(many) && many.length ? (many.find((e) => e instanceof BlockedError) ?? many.find((e) => e instanceof LlmError) ?? many[0]) : caught;
       if (err instanceof Paused) {
         run.status = "awaiting_approval";
         run.currentStage = run.pendingApproval?.stage ?? null;
