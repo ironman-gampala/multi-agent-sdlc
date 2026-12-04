@@ -46,7 +46,7 @@ See [.env.example](.env.example). The most important settings:
 | Variable | Default | Purpose |
 |---|---|---|
 | `GEMINI_API_KEY` | empty | Google Gemini API key ([get one](https://aistudio.google.com/apikey)). Empty means simulated agents |
-| `GEMINI_MODEL` | `gemini-3.8-flash` | Stable and has a free tier. `gemini-4-hydrogen` or `gemini-4-carbon` are stronger and paid |
+| `GEMINI_MODEL` | `gemini-4-hydrogen` | Fast, good at coding, has a free tier. `gemini-3.8-flash` is cheaper; `gemini-4-carbon` is strongest (paid only) |
 | `AGENT_PROVIDER` | `gemini` if its key is set | `gemini` or `claude` |
 | `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL` | empty / `claude-opus-5-5` | Optional Claude provider |
 | `DEFAULT_RUN_BUDGET_USD` / `MAX_RUN_BUDGET_USD` | `5` / `25` | Per-run spend cap |
