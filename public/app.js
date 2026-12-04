@@ -252,7 +252,7 @@
     const notes = (run.blackboard && run.blackboard.notes) || [];
     if (notes.length) html += `<h3>Blackboard notes</h3><ul>${notes.map((n) => `<li><strong>${esc(n.from)}</strong>: ${esc(n.text)}</li>`).join("")}</ul>`;
     if (run.finalSummary) html += `<h3>Final summary</h3><p>${esc(run.finalSummary)}</p>`;
-    html += `<p><a href="/api/runs/${run.id}/report.md" target="_blank" rel="noopener">Open full report (Markdown)</a></p>`;
+    html += `<p><a href="/api/runs/${run.id}/report.md" target="_blank" rel="noopener">Open full report (Markdown)</a> · <a href="#" data-trace="${run.id}">Open trace</a></p>`;
     if (files.length) html += `<h3>Project files (${files.length})</h3><ul class="files">${files.map((f) => `<li><a href="#" data-file="${esc(f.path)}" data-run="${run.id}">${esc(f.path)}</a> <span class="muted">${(f.size / 1024).toFixed(1)} KB</span></li>`).join("")}</ul>`;
     html += `<h3>Timeline</h3><ol class="timeline">${run.events.map((e) => `<li class="${e.kind}"><span class="muted">${new Date(e.at).toLocaleTimeString()}</span> ${esc(e.message)}</li>`).join("")}</ol>`;
     openDrawer(shortIdea(run.idea, 60), html);
@@ -262,6 +262,37 @@
     const text = await api(`/api/runs/${runId}/file?path=${encodeURIComponent(p)}`);
     const back = drawerView;
     openDrawer(p, `<p><a href="#" id="file-back">← Back</a></p><pre class="file"><code>${esc(text)}</code></pre>`);
+    drawerView = back;
+  }
+
+  async function showTrace(runId) {
+    const { spans, exporting } = await api(`/api/runs/${runId}/trace`);
+    const back = drawerView;
+    const byParent = new Map();
+    for (const sp of spans) {
+      const k = sp.parentId || "root";
+      if (!byParent.has(k)) byParent.set(k, []);
+      byParent.get(k).push(sp);
+    }
+    const ids = new Set(spans.map((sp) => sp.spanId));
+    const t0 = spans.length ? Math.min(...spans.map((sp) => sp.startMs)) : 0;
+    const rows = [];
+    const walk = (sp, depth) => {
+      const a = sp.attrs || {};
+      const ms = sp.endMs - sp.startMs;
+      const extra = sp.kind === "llm"
+        ? ` · ${a["gen_ai.usage.input_tokens"] || 0} in / ${a["gen_ai.usage.output_tokens"] || 0} out · ${money(a["llm.cost_usd"])}${a["llm.tool_calls"] ? ` · → ${a["llm.tool_calls"]}` : ""}`
+        : sp.kind === "exec" ? ` · exit ${a["exec.exit_code"]}` : "";
+      const detail = sp.kind === "llm" ? `${a["input.value"] || ""}\n---\n${a["output.value"] || ""}` : sp.kind === "tool" ? `${a["tool.args"] || ""}\n---\n${a["tool.result"] || ""}` : sp.kind === "exec" ? `${a["exec.command"] || ""}\n${a["exec.output"] || ""}` : JSON.stringify(a, null, 2);
+      rows.push(`<li class="span ${sp.kind} ${sp.status}" data-depth="${Math.min(depth, 6)}"><details><summary><span class="kind">${esc(sp.kind)}</span> ${esc(sp.name)} <span class="muted">+${((sp.startMs - t0) / 1000).toFixed(1)}s · ${ms < 1000 ? ms + " ms" : (ms / 1000).toFixed(1) + " s"}${esc(extra)}</span></summary><pre><code>${esc(detail)}</code></pre></details></li>`);
+      for (const c of byParent.get(sp.spanId) || []) walk(c, depth + 1);
+    };
+    for (const sp of spans.filter((x) => !x.parentId || !ids.has(x.parentId))) walk(sp, 0);
+    const llm = spans.filter((x) => x.kind === "llm");
+    const tokens = llm.reduce((n, x) => n + (x.attrs["gen_ai.usage.input_tokens"] || 0) + (x.attrs["gen_ai.usage.output_tokens"] || 0), 0);
+    openDrawer("Trace", `<p><a href="#" id="file-back">← Back</a></p>
+      <p class="muted">${spans.length} spans · ${llm.length} model calls · ${tokens.toLocaleString()} tokens · ${spans.filter((x) => x.kind === "tool").length} tool calls · ${spans.filter((x) => x.kind === "exec").length} sandbox commands · export ${exporting ? "on" : "off"}</p>
+      <ol class="trace">${rows.join("") || "<li>No spans yet.</li>"}</ol>`);
     drawerView = back;
   }
 
@@ -285,6 +316,8 @@
   $("drawer").addEventListener("click", async (e) => {
     if (e.target.id === "drawer") return closeDrawer();
     if (e.target.id === "file-back") { e.preventDefault(); return refreshDrawerForce(); }
+    const tr = e.target.closest("[data-trace]");
+    if (tr) { e.preventDefault(); return showTrace(tr.dataset.trace).catch((err) => openDrawer("Error", `<p class="error">${esc(err.message)}</p>`)); }
     const file = e.target.closest("[data-file]");
     if (file) { e.preventDefault(); return showFile(file.dataset.run, file.dataset.file).catch(() => {}); }
     const act = e.target.dataset.act;

@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { addSecret, redact } from "./redact.js";
 import { log } from "./logger.js";
 import type { Deployment, ExecResult } from "./types.js";
 
@@ -11,6 +13,7 @@ export interface SmokeCheck {
   jsonBody: string | null;
   expectStatus: number;
   expectBodyContains: string | null;
+  asAdmin?: boolean; // send the deployment's admin token
 }
 
 /** Runs a command with a timeout and keeps the tail of its combined output. */
@@ -31,7 +34,7 @@ export function exec(cmd: string, args: string[], opts: { timeoutMs: number; lab
       settled = true;
       clearTimeout(timer);
       const text = (out + extra).slice(-MAX_OUTPUT);
-      resolve({ label: opts.label, command: [cmd, ...args].join(" "), exitCode, durationMs: Date.now() - started, output: text, passed: exitCode === 0 });
+      resolve({ label: opts.label, command: redact([cmd, ...args].join(" ")), exitCode, durationMs: Date.now() - started, output: redact(text), passed: exitCode === 0 });
     };
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
@@ -46,8 +49,23 @@ export function exec(cmd: string, args: string[], opts: { timeoutMs: number; lab
   });
 }
 
-// Hardening for every container that runs generated code.
-const HARDEN = ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256", "--memory", "512m", "--cpus", "1"];
+// Hardening for every container that runs generated code: no Linux capabilities,
+// no privilege escalation, a read-only root filesystem (only /tmp, the home dir and
+// the app's data dir are writable), and CPU, memory, process and file limits.
+const HARDEN = [
+  "--cap-drop", "ALL",
+  "--security-opt", "no-new-privileges",
+  "--read-only",
+  "--tmpfs", "/tmp:rw,size=64m,mode=1777",
+  "--tmpfs", "/home/node:rw,size=64m,mode=1777",
+  "--pids-limit", "256",
+  "--memory", "512m",
+  "--cpus", "1",
+  "--ulimit", "nofile=1024:1024",
+];
+
+/** Fixed admin token for test containers; QA and Engineer tests can rely on it. */
+export const TEST_ADMIN_TOKEN = "test-admin-token";
 
 export interface Sandbox {
   available(): Promise<boolean>;
@@ -74,16 +92,19 @@ export class DockerSandbox implements Sandbox {
   test(tag: string, label: string, shellCommand: string, signal?: AbortSignal) {
     return exec(
       "docker",
-      ["run", "--rm", "--network", "none", ...HARDEN, "--label", "wo.managed=1", "-e", "NODE_ENV=test", tag, "sh", "-c", shellCommand],
+      ["run", "--rm", "--network", "none", ...HARDEN, "--tmpfs", "/app/data:rw,size=64m,mode=1777", "--label", "wo.managed=1", "-e", "NODE_ENV=test", "-e", `ADMIN_TOKEN=${TEST_ADMIN_TOKEN}`, tag, "sh", "-c", shellCommand],
       { timeoutMs: 4 * 60_000, label, signal },
     );
   }
 
   async deploy(runId: string, tag: string, attempt: number) {
     const name = `wo-${runId.slice(0, 8)}-${attempt}-${Date.now().toString(36)}`;
+    // Each deployment gets its own admin token. The app's data lives in a named volume per run, so it survives container swaps.
+    const adminToken = randomBytes(24).toString("base64url");
+    addSecret(adminToken);
     const run = await exec(
       "docker",
-      ["run", "-d", "--name", name, "--restart", "unless-stopped", ...HARDEN, "--label", "wo.managed=1", "--label", `wo.run=${runId}`, "-p", "127.0.0.1::3000", tag],
+      ["run", "-d", "--name", name, "--restart", "unless-stopped", ...HARDEN, "-v", `wo-data-${runId.slice(0, 8)}:/app/data`, "-e", `ADMIN_TOKEN=${adminToken}`, "--label", "wo.managed=1", "--label", `wo.run=${runId}`, "-p", "127.0.0.1::3000", tag],
       { timeoutMs: 60_000, label: "Start container" },
     );
     if (!run.passed) return { result: run, deployment: null };
@@ -104,7 +125,7 @@ export class DockerSandbox implements Sandbox {
         if (res.status === 200) {
           return {
             result: { label: "Deploy + health check", command: `docker run ${tag} -> GET ${url}/healthz`, exitCode: 0, durationMs: Date.now() - started, output: `Container ${name} healthy at ${url}`, passed: true },
-            deployment: { containerId, containerName: name, image: tag, url, deployedAt: new Date().toISOString(), attempt, stoppedAt: null },
+            deployment: { containerId, containerName: name, image: tag, url, deployedAt: new Date().toISOString(), attempt, stoppedAt: null, adminToken },
           };
         }
         lastErr = `GET /healthz returned ${res.status}`;
@@ -131,7 +152,10 @@ export class DockerSandbox implements Sandbox {
         if (!c.path.startsWith("/")) throw new Error("path must start with /");
         const res = await fetch(`${d.url}${c.path}`, {
           method: c.method,
-          headers: c.jsonBody ? { "Content-Type": "application/json" } : undefined,
+          headers: {
+            ...(c.jsonBody ? { "Content-Type": "application/json" } : {}),
+            ...(c.asAdmin && d.adminToken ? { Authorization: `Bearer ${d.adminToken}` } : {}),
+          },
           body: c.method !== "GET" && c.jsonBody ? c.jsonBody : undefined,
           signal: AbortSignal.timeout(10_000),
         });

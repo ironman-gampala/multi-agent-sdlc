@@ -35,7 +35,7 @@ export interface LoopHooks {
   /** Called after every model turn with its usage. */
   onTurn(turn: Turn | null, usage: Usage | null, model: string | null): void;
   /** Called after every tool call. */
-  onTool(call: ToolCall, ok: boolean, result: unknown): void;
+  onTool(call: ToolCall, ok: boolean, result: unknown, ms: number): void;
   /** Called when the model replies with text. */
   onText(text: string): void;
   /** New messages for this agent, delivered at the start of its next turn. */
@@ -105,17 +105,18 @@ export async function runLoop<T>(opts: {
     let finished: Finished<T> | null = null;
     for (const call of turn.toolCalls) {
       steps++;
+      const t0 = Date.now();
       const tool = byName.get(call.name);
       if (!tool) {
         results.push({ id: call.id, name: call.name, result: `Unknown tool ${call.name}. Available: ${[...byName.keys()].join(", ")}`, isError: true });
-        opts.hooks.onTool(call, false, "unknown tool");
+        opts.hooks.onTool(call, false, "unknown tool", Date.now() - t0);
         continue;
       }
       const parsed = tool.schema.safeParse(call.args);
       if (!parsed.success) {
         const msg = `Invalid arguments for ${call.name}: ${parsed.error.message.slice(0, 600)}`;
         results.push({ id: call.id, name: call.name, result: msg, isError: true });
-        opts.hooks.onTool(call, false, msg);
+        opts.hooks.onTool(call, false, msg, Date.now() - t0);
         continue;
       }
       try {
@@ -123,15 +124,15 @@ export async function runLoop<T>(opts: {
         if (out instanceof Finished) {
           finished = out as Finished<T>;
           results.push({ id: call.id, name: call.name, result: "Accepted." });
-          opts.hooks.onTool(call, true, "accepted");
+          opts.hooks.onTool(call, true, "accepted", Date.now() - t0);
           break;
         }
         results.push({ id: call.id, name: call.name, result: clip(out) });
-        opts.hooks.onTool(call, true, out);
+        opts.hooks.onTool(call, true, out, Date.now() - t0);
       } catch (err) {
         if (!(err instanceof ToolRefusal)) throw err;
         results.push({ id: call.id, name: call.name, result: err.message, isError: true });
-        opts.hooks.onTool(call, false, err.message);
+        opts.hooks.onTool(call, false, err.message, Date.now() - t0);
       }
     }
     if (finished) return { status: "finished", output: finished.output, steps };

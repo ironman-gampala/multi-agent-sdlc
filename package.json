@@ -7,8 +7,9 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "test": "node --import tsx --test test/*.test.ts",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test:docker": "DOCKER_TESTS=1 node --import tsx --test test/docker.test.ts"
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.scripts.json",
+    "test:docker": "DOCKER_TESTS=1 node --import tsx --test test/docker.test.ts",
+    "eval": "node --import tsx scripts/eval.ts"
   },
   "license": "MIT",
   "description": "Idea -> PM -> Engineer -> QA -> SRE agent pipeline with a live kanban board",

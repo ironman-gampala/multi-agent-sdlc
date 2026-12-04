@@ -127,6 +127,19 @@ export class Workspace {
     } catch {
       problems.push("server.js is missing at the project root");
     }
+    // Generated app code (not tests) may not spawn processes or evaluate strings as code.
+    const BANNED: [RegExp, string][] = [
+      [/\b(require\(\s*['"](node:)?child_process['"]\s*\)|from\s+['"](node:)?child_process['"])/, "child_process"],
+      [/\beval\s*\(/, "eval()"],
+      [/\bnew\s+Function\s*\(/, "new Function()"],
+      [/\b(require\(\s*['"](node:)?vm['"]\s*\)|from\s+['"](node:)?vm['"])/, "the vm module"],
+      [/process\.binding\s*\(/, "process.binding()"],
+    ];
+    for (const f of await this.list()) {
+      if (!/\.(c|m)?js$/.test(f.path) || /^(test|qa_tests)\//.test(f.path)) continue;
+      const src = await this.read(f.path);
+      for (const [re, what] of BANNED) if (re.test(src)) problems.push(`${f.path} uses ${what}, which is not allowed in app code`);
+    }
     return problems;
   }
 

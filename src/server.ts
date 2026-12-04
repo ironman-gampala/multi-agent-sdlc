@@ -6,6 +6,8 @@ import { loadConfig } from "./config.js";
 import { openDb } from "./db.js";
 import { log, setLogLevel } from "./logger.js";
 import { Orchestrator } from "./orchestrator.js";
+import { Tracer, exportConfigFromEnv } from "./tracing.js";
+import { loadSecrets } from "./redact.js";
 import { RunStore } from "./store.js";
 import { createProviders } from "./llm/index.js";
 import { DockerSandbox, NoSandbox, type Sandbox } from "./sandbox.js";
@@ -14,6 +16,7 @@ async function main() {
   // Load .env from the working directory if it exists. Real environment
   // variables win over the file (process.loadEnvFile does not overwrite them).
   if (existsSync(".env")) process.loadEnvFile(".env");
+  loadSecrets(); // so values from .env are redacted too
   const cfg = loadConfig();
   setLogLevel(cfg.logLevel);
 
@@ -31,7 +34,9 @@ async function main() {
   }
   const executionOn = !(sandbox instanceof NoSandbox);
 
-  const pipeline = new Orchestrator(cfg, store, await createProviders(cfg), sandbox, executionOn);
+  const traceExport = exportConfigFromEnv(process.env);
+  const tracer = new Tracer(db, traceExport);
+  const pipeline = new Orchestrator(cfg, store, await createProviders(cfg), sandbox, executionOn, tracer);
   const app = createApp(cfg, store, pipeline, auth);
 
   const server = app.listen(cfg.port, () => {
@@ -40,6 +45,7 @@ async function main() {
       mode: cfg.llmMode,
       models: cfg.llmMode === "live" ? cfg.models : "mock",
       execution: executionOn ? "docker" : "off",
+      traceExport: traceExport ? new URL(traceExport.endpoint).host : "off",
       users: auth.userCount(),
       signupOpen: auth.signupOpen(),
     });
@@ -53,6 +59,7 @@ async function main() {
     server.close();
     server.closeAllConnections();
     await pipeline.shutdown();
+    await tracer.shutdown();
     await new Promise((r) => setTimeout(r, 500)); // let cancelled runs record their state
     db.close();
     process.exit(0);

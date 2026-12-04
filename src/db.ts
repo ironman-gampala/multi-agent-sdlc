@@ -28,6 +28,20 @@ const MIGRATIONS: string[] = [
    );
    CREATE INDEX runs_user_created ON runs(user_id, created_at DESC);
    CREATE INDEX runs_status ON runs(status);`,
+  // v2: tracing. One row per span (run, agent, model call, tool call, sandbox command).
+  `CREATE TABLE spans (
+     span_id TEXT PRIMARY KEY,
+     run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+     trace_id TEXT NOT NULL,
+     parent_id TEXT,
+     kind TEXT NOT NULL,
+     name TEXT NOT NULL,
+     start_ms INTEGER NOT NULL,
+     end_ms INTEGER NOT NULL,
+     status TEXT NOT NULL,
+     attrs TEXT NOT NULL
+   );
+   CREATE INDEX spans_run ON spans(run_id, start_ms);`,
 ];
 
 /** Opens (or creates) the SQLite database and applies pending migrations. */

@@ -151,6 +151,7 @@ export interface Deployment {
   deployedAt: string;
   attempt: number;
   stoppedAt: string | null;
+  adminToken?: string; // random per deployment; required by the app's admin endpoints
 }
 
 export interface Run {

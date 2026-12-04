@@ -180,3 +180,18 @@ ol.steps .kind { font-family: ui-monospace, Menlo, monospace; font-size: 11px; b
 .card.task.prep { border-left-style: dashed; }
 .card-model { font-size: 11px; margin-top: 2px; }
 .card-note.sup { color: var(--accent); }
+
+/* ---- trace view ---- */
+ol.trace { list-style: none; padding: 0; font-size: 12px; }
+ol.trace li { margin: 2px 0; border-left: 3px solid var(--border); padding-left: 6px; }
+ol.trace li[data-depth="1"] { margin-left: 14px; }
+ol.trace li[data-depth="2"] { margin-left: 28px; }
+ol.trace li[data-depth="3"] { margin-left: 42px; }
+ol.trace li[data-depth="4"], ol.trace li[data-depth="5"], ol.trace li[data-depth="6"] { margin-left: 56px; }
+ol.trace li.llm { border-left-color: var(--accent); }
+ol.trace li.tool { border-left-color: var(--ok); }
+ol.trace li.exec { border-left-color: var(--warn); }
+ol.trace li.error { border-left-color: var(--bad); }
+ol.trace summary { cursor: pointer; overflow-wrap: anywhere; }
+ol.trace .kind { font-family: ui-monospace, Menlo, monospace; font-size: 11px; background: var(--col); border-radius: 4px; padding: 0 4px; }
+ol.trace pre { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px; max-height: 300px; overflow: auto; white-space: pre-wrap; }

@@ -1,4 +1,6 @@
 // Structured JSON logs, one object per line (stdout), so any log shipper can parse them.
+// Every line passes through redact(), so secrets never reach the logs.
+import { redact } from "./redact.js";
 const ORDER = { debug: 10, info: 20, warn: 30, error: 40 } as const;
 type Level = keyof typeof ORDER;
 
@@ -10,7 +12,7 @@ export function setLogLevel(level: Level) {
 function emit(level: Level, msg: string, fields: Record<string, unknown> = {}) {
   if (ORDER[level] < ORDER[threshold]) return;
   const line = JSON.stringify({ ts: new Date().toISOString(), level, msg, ...fields });
-  (level === "error" || level === "warn" ? process.stderr : process.stdout).write(line + "\n");
+  (level === "error" || level === "warn" ? process.stderr : process.stdout).write(redact(line) + "\n");
 }
 
 export const log = {

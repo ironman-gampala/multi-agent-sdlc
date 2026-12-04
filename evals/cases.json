@@ -1,0 +1,30 @@
+[
+  {
+    "id": "ecommerce",
+    "idea": "Create an ecommerce site where small shops list products with a SKU, price and stock, and customers browse the catalog, add items to a cart and check out (no real payments).",
+    "budgetUsd": 8,
+    "probes": [
+      { "name": "health", "method": "GET", "path": "/healthz", "expectStatus": 200, "expectBodyContains": "ok" },
+      { "name": "home page", "method": "GET", "path": "/", "expectStatus": 200 },
+      { "name": "unknown route is 404", "method": "GET", "path": "/definitely-not-a-route", "expectStatus": 404 }
+    ]
+  },
+  {
+    "id": "todo-api",
+    "idea": "A to-do list app: create, list, complete and delete tasks, with a due date and a filter for overdue tasks.",
+    "budgetUsd": 5,
+    "probes": [
+      { "name": "health", "method": "GET", "path": "/healthz", "expectStatus": 200, "expectBodyContains": "ok" },
+      { "name": "home page", "method": "GET", "path": "/", "expectStatus": 200 }
+    ]
+  },
+  {
+    "id": "url-shortener",
+    "idea": "A URL shortener: submit a long URL, get a short code, visiting the code redirects, and an admin can delete links.",
+    "budgetUsd": 5,
+    "probes": [
+      { "name": "health", "method": "GET", "path": "/healthz", "expectStatus": 200, "expectBodyContains": "ok" },
+      { "name": "unknown code is 404", "method": "GET", "path": "/zzzzzz-unknown", "expectStatus": 404 }
+    ]
+  }
+]

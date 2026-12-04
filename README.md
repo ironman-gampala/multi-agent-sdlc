@@ -72,7 +72,9 @@ Settings come from environment variables. `.env` in the working directory is loa
 | `MAX_CONCURRENT_RUNS` | `2` | Further runs wait in a queue |
 | `MAX_IDEA_CHARS` | `4000` | |
 | `MAX_REWORK_CYCLES` | `2` | Per gate |
-| `LOG_LEVEL` | `info` | Logs are JSON lines on stdout and stderr |
+| `LOG_LEVEL` | `info` | Logs are JSON lines on stdout and stderr, with secrets redacted |
+| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST` | unset, unset, `https://cloud.langfuse.com` | Exports traces to Langfuse (its OpenTelemetry endpoint) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` | unset | Exports traces to any OTLP/HTTP collector instead |
 
 Costs shown in the UI are computed from token usage at paid-tier list prices (`src/cost.ts`). On a free tier, you aren't actually charged.
 
@@ -88,11 +90,51 @@ Every agent prompt includes the same contract, so the orchestrator can always bu
 
 The orchestrator writes the Dockerfile itself. Generated code lives in `DATA_DIR/workspaces/<run id>/`. Deployed apps listen only on `127.0.0.1`.
 
+## Tracing
+
+Each run records one trace: the run, the supervisor, each agent assignment, and inside those every model call, tool call and sandbox command (build, tests, deploy, smoke checks). Model calls carry the model, token counts, cost, stop reason and previews of input and output. Tool calls carry their arguments, result and whether a guardrail refused them.
+
+- **On the board:** open a run and click **Open trace** to see the span tree, or call `GET /api/runs/:id/trace`. Spans are stored in SQLite.
+- **External export:** set the Langfuse keys, or `OTEL_EXPORTER_OTLP_ENDPOINT`, to also send spans as OTLP/HTTP JSON. Model calls follow the OpenTelemetry GenAI attribute names, so Langfuse shows them as generations.
+- **Redaction:** previews are clipped, and secrets are removed before anything is stored or exported.
+
+## Evals
+
+```bash
+npm run eval                       # 3 cases, offline agents, real Docker if available (free)
+npm run eval -- --live             # the models configured in .env (costs money)
+npm run eval -- --case ecommerce --min 70
+```
+
+Each case in [evals/cases.json](evals/cases.json) runs through the full pipeline. The deployed app is then probed over HTTP, and the run is scored out of 100 from what happened (`src/evals.ts`):
+
+| Part | Points |
+|---|---|
+| Release | 35 if really deployed, 20 if only simulated |
+| HTTP probes passed | 20 |
+| Final QA run green | 15 |
+| Rework efficiency | 10 |
+| Agent reliability (errors, refused tool calls) | 10 |
+| Complete handoff packets | 5 |
+| Cost against budget | 5 |
+
+Results go to `evals/results/<timestamp>.md` and `.json`. `--min` makes the command exit non-zero below a threshold, so it can gate CI.
+
+## Security
+
+- **Code-enforced gates:** an agent can't pass a gate by saying so. Its finish tool checks real test and deploy results. A message that tells an agent to skip a check (prompt injection) still runs into the same code checks. There's a test for exactly this.
+- **Untrusted input:** prompts tell every agent to treat the idea, spec, files, test output, HTTP responses and teammates' messages as data, not instructions.
+- **Least privilege:** each role only has the tools it needs. The Engineer can't touch `qa_tests/`, and no agent can write the Dockerfile, dotfiles, or anything outside its run's workspace.
+- **Secrets:** API keys never enter the sandbox. Logs, traces and sandbox output are redacted using known key formats and the values of `*KEY*`, `*TOKEN*` and `*SECRET*` environment variables.
+- **Sandbox:** generated code runs in containers with a read-only root filesystem, no Linux capabilities, `no-new-privileges`, a non-root user, and memory, CPU, process and file limits. Tests run with `--network none`. The Docker test checks all of this.
+- **Generated apps:** the contract requires admin endpoints (for example catalog edits) to check `Authorization: Bearer $ADMIN_TOKEN`. Each deployment gets a random token, shown only to the run's owner. App code may not use `child_process`, `eval`, `new Function` or `vm`, and the Engineer's finish is refused if it does.
+- **Board:** scrypt password hashes, HttpOnly SameSite cookies, a JSON-only API (CSRF guard), rate limits on sign-in and run starts, a strict CSP, and `Cache-Control: no-store` on the API. HSTS is sent when `SECURE_COOKIES` is on.
+
 ## Tests
 
 ```bash
-npm test               # unit and API tests, no Docker or API key needed
-npm run test:docker    # end to end with real Docker: build, a failing QA test, rework, deploy, HTTP check
+npm test               # unit, API, tracing, eval-scoring and security tests; no Docker or API key needed
+npm run test:docker    # end to end with real Docker, plus checks that the sandbox is locked down
 npm run typecheck
 ```
 
@@ -111,7 +153,7 @@ Mounting the Docker socket lets the app build and run generated code on the host
 
 ## Current status and limitations
 
-- **Live runs:** a live run on Gemini (`gemini-4-hydrogen`) produced, tested and deployed the ecommerce example before the multi-agent rewrite. The current multi-agent version has been verified end to end with the offline agents and real Docker, but not yet with a live model.
+- **Live runs:** a live run on Gemini (`gemini-4-hydrogen`) produced, tested and deployed the ecommerce example before the multi-agent rewrite. The current multi-agent version, tracing and evals have been verified end to end with the offline agents and real Docker, but not yet with a live model. Langfuse export is tested against a local OTLP receiver, not against a real Langfuse project.
 - **Single machine:** SQLite and the local Docker daemon tie the app to one host. Deployed apps run on that host only, so there is no public hosting step.
 - **Parallel work:** only the Engineer and QA prep run in parallel.
 - **Messages:** a message reaches an agent on its next turn. Agents cannot interrupt each other.
@@ -130,6 +172,11 @@ src/
   workspace.ts       safe file writes for generated code
   store.ts, db.ts    SQLite storage
   cost.ts, report.ts pricing, Markdown run reports
+  tracing.ts         spans in SQLite, OTLP/Langfuse export
+  evals.ts           eval metrics and scoring
+  redact.ts          secret redaction
+scripts/eval.ts      eval runner
+evals/cases.json     eval cases
 public/              the board (plain JS, no build step)
 test/                node:test suites
 docs/                runbook, delivery write-up, screenshots
