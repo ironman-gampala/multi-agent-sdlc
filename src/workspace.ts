@@ -11,7 +11,7 @@ export const LIMITS = { maxFiles: 60, maxFileBytes: 100_000, maxTotalBytes: 1_50
 const RESERVED = new Set(["Dockerfile", ".dockerignore"]);
 const SKIP_DIRS = new Set(["node_modules", ".git", "data"]);
 
-const DOCKERFILE = `# Written by Work Orchestrator. Builds the generated app.
+const DOCKERFILE = `# Written by Multi-Agent SDLC. Builds the generated app.
 FROM node:20-alpine
 WORKDIR /app
 ENV NODE_ENV=production PORT=3000 DATA_DIR=/app/data

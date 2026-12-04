@@ -1,6 +1,6 @@
 # Architecture
 
-Work Orchestrator turns one raw idea into a running web app. A **supervisor agent** directs four **tool-using agents** (Product Manager, Engineer, QA, SRE). The agents write real code, run real tests in Docker and deploy a real container. **Guardrails in code** enforce the delivery rules, so no model can skip a gate or claim a test passed when it didn't. A live **kanban board** shows every step.
+Multi-Agent SDLC turns one raw idea into a running web app. A **supervisor agent** directs four **tool-using agents** (Product Manager, Engineer, QA, SRE). The agents write real code, run real tests in Docker and deploy a real container. **Guardrails in code** enforce the delivery rules, so no model can skip a gate or claim a test passed when it didn't. A live **kanban board** shows every step.
 
 This document covers how the parts fit together and why they are built the way they are. For setup, see [README.md](README.md). For operations, see [docs/RUNBOOK.md](docs/RUNBOOK.md).
 

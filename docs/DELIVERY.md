@@ -1,4 +1,4 @@
-# Delivery run: Work Orchestrator
+# Delivery run: Multi-Agent SDLC
 
 **Raw idea (from Renuka):** "Create an ecommerce site. I also want a kanban view of the work of all agents, where I can see everything. I should be able to give that idea, and then you would trigger all the agents. The goal is to host this later."
 
@@ -175,4 +175,4 @@ Result: **16/16 automated tests pass**, and the manual board check passed.
 
 ## Final Summary
 
-The Work Orchestrator is built, tested and packaged. One idea goes in, and four gated agents with handoff packets and bounded rework loops take it through to release, shown on a live kanban board. QA rejected the first build over a real config bug, the Engineer fixed it, and the second QA pass was clean (16/16 tests). The container smoke test passed. **Release status: READY FOR DEPLOY.** Live Claude mode is [Assumed] until it runs with an API key.
+The Multi-Agent SDLC is built, tested and packaged. One idea goes in, and four gated agents with handoff packets and bounded rework loops take it through to release, shown on a live kanban board. QA rejected the first build over a real config bug, the Engineer fixed it, and the second QA pass was clean (16/16 tests). The container smoke test passed. **Release status: READY FOR DEPLOY.** Live Claude mode is [Assumed] until it runs with an API key.
