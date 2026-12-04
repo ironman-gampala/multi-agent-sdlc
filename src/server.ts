@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { log, setLogLevel } from "./logger.js";
@@ -6,6 +7,9 @@ import { RunStore } from "./store.js";
 import { createRunner } from "./agents/runner.js";
 
 async function main() {
+  // Load .env from the working directory if it exists. Real environment
+  // variables win over the file (process.loadEnvFile does not overwrite them).
+  if (existsSync(".env")) process.loadEnvFile(".env");
   const cfg = loadConfig();
   setLogLevel(cfg.logLevel);
 
