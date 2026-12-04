@@ -2,7 +2,7 @@
 
 Give it a one-line product idea. It runs a Product Manager, an Engineer, QA and an SRE as LLM agents, and gives you back a spec, a tested Node.js app, and that app running in a local Docker container.
 
-![Kanban board after a run](docs/images/board.png)
+![The board: each run is a lane across the stages; chips are attempts, the rail fills as gates pass](docs/images/board.png)
 
 ## How it works
 
@@ -17,7 +17,7 @@ The pipeline rules (stage order, gates verified on the current code version, at 
 
 The Engineer and QA run in parallel: QA writes tests from the spec while the code is being written. Agents share a blackboard (spec, notes, gate status) and can send each other messages. The board shows every tool call, message and supervisor decision.
 
-![Run details: supervisor decisions and agent messages](docs/images/run-drawer.png)
+![A stage waiting for approval: approve, send back or edit, with the exit gate and handoff packet](docs/images/run-drawer.png)
 
 [ARCHITECTURE.md](ARCHITECTURE.md) covers the design in detail, with diagrams: agents, guardrails, the sandbox, storage, tracing, evals and security.
 
