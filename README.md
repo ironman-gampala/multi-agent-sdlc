@@ -90,5 +90,6 @@ npm run test:docker  # real Docker end to end: agents build, test, rework on a r
 
 ## Docs
 
+- [ARCHITECTURE.md](ARCHITECTURE.md): how the supervisor, agents, guardrails, sandbox and board fit together, with diagrams
 - [docs/DELIVERY.md](docs/DELIVERY.md): this app's own delivery, run through the same four stages
 - [docs/RUNBOOK.md](docs/RUNBOOK.md): deploy, monitor, roll back, security notes
