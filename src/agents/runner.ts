@@ -81,7 +81,7 @@ export class ClaudeRunner implements AgentRunner {
       cacheReadTokens: u.cache_read_input_tokens ?? 0,
       cacheWriteTokens: u.cache_creation_input_tokens ?? 0,
     };
-    log.info("agent.call", { call, attempt: ctx.attempt, ms: Date.now() - started, model: message.model, stop: message.stop_reason, ...usage });
+    log.info("agent.call", { provider: "claude", call, attempt: ctx.attempt, ms: Date.now() - started, model: message.model, stop: message.stop_reason, ...usage });
 
     if (message.stop_reason === "refusal") {
       throw new AgentError(`The model declined this ${call} step (${message.stop_details?.category ?? "no category"}).`, false, usage, message.model);
@@ -118,6 +118,11 @@ export class MockRunner implements AgentRunner {
   }
 }
 
-export function createRunner(cfg: Config): AgentRunner {
-  return cfg.llmMode === "live" ? new ClaudeRunner(cfg) : new MockRunner();
+export async function createRunner(cfg: Config): Promise<AgentRunner> {
+  if (cfg.llmMode === "mock") return new MockRunner();
+  if (cfg.provider === "gemini") {
+    const { GeminiRunner } = await import("./gemini.js");
+    return new GeminiRunner(cfg);
+  }
+  return new ClaudeRunner(cfg);
 }

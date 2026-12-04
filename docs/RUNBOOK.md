@@ -11,7 +11,7 @@
 ## Deploy
 
 1. Build from a tagged commit: `docker build -t work-orchestrator:<git-sha> .`
-2. Put secrets in the host's secret store, never in the image or the repo: `ANTHROPIC_API_KEY`.
+2. Put secrets in the host's secret store, never in the image or the repo: `GEMINI_API_KEY` (or `ANTHROPIC_API_KEY`).
 3. Mount a persistent volume at `/data` (SQLite database and workspaces) and the Docker socket (see above).
 4. Put it behind HTTPS and set `SECURE_COOKIES=true`.
 5. Roll out progressively:
@@ -55,7 +55,9 @@ Alerts to set up:
 
 | Symptom | Likely cause | Action |
 |---|---|---|
-| Every run fails at PM with "API key was rejected" | Key revoked or wrong | Rotate `ANTHROPIC_API_KEY` |
+| Every run fails at PM with "API key was rejected" | Key revoked or wrong | Rotate `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` |
+| "Gemini rate limit or quota hit" | Free-tier quota used up | Wait, or enable billing in Google AI Studio; Resume the run |
+| "credit balance is too low" | Claude account has no credits | Add credits, or switch to `AGENT_PROVIDER=gemini` |
 | "rate limit hit after retries" | Account rate limit | Lower `MAX_CONCURRENT_RUNS`; Resume the run |
 | "Budget of $X reached" | Spend cap | Resume with extra budget, or narrow the idea |
 | QA keeps rejecting with "The app does not build" | Dependency not installable / not allowlisted | Check the build log on the QA card |
