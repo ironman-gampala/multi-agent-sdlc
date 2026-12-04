@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { Auth, AuthError, requireUser } from "./auth.js";
 import type { Config } from "./config.js";
 import { log } from "./logger.js";
-import { UserError, type Decision, type Pipeline } from "./pipeline.js";
+import { UserError, type Decision, type Orchestrator } from "./orchestrator.js";
 import { runToMarkdown } from "./report.js";
 import type { RunStore } from "./store.js";
 import type { Run } from "./types.js";
@@ -22,6 +22,7 @@ export function liteRun(run: Run) {
     currentStage: run.currentStage,
     mode: run.mode,
     model: run.model,
+    models: run.models,
     execution: run.execution,
     approvalMode: run.approvalMode,
     budgetUsd: run.budgetUsd,
@@ -31,12 +32,17 @@ export function liteRun(run: Run) {
     reworkCycles: run.reworkCycles,
     finalSummary: run.finalSummary,
     deployment: run.deployment,
-    canResume: ["interrupted", "failed", "blocked"].includes(run.status) && Boolean(run.state.next),
-    pendingApproval: run.state.pendingApproval ?? null,
+    canResume: ["interrupted", "failed", "blocked"].includes(run.status),
+    pendingApproval: run.pendingApproval,
+    supervisorCostUsd: run.supervisorCostUsd,
+    messageCount: run.messages.length,
+    lastDecision: run.decisions[run.decisions.length - 1] ?? null,
     lastEvent: run.events[run.events.length - 1] ?? null,
     tasks: run.tasks.map((t) => ({
       id: t.id,
       stage: t.stage,
+      mode: t.mode,
+      model: t.model,
       attempt: t.attempt,
       status: t.status,
       reason: t.reason,
@@ -47,7 +53,10 @@ export function liteRun(run: Run) {
       costUsd: t.costUsd,
       execPassed: t.exec.filter((e) => e.passed).length,
       execFailed: t.exec.filter((e) => !e.passed).length,
-      verdict: t.output && "verdict" in t.output ? (t.stage === "qa" && t.status === "rejected" ? "REJECT" : t.output.verdict) : null,
+      toolCalls: t.steps.filter((s) => s.kind === "tool").length,
+      messages: t.steps.filter((s) => s.kind === "message" && s.name !== "inbox").length,
+      lastStep: t.steps[t.steps.length - 1] ?? null,
+      verdict: t.output?.verdict ?? t.output?.releaseStatus ?? null,
       nextOwner: t.output?.handoff.nextOwnerRequiredAction ?? null,
     })),
   };
@@ -56,7 +65,7 @@ export function liteRun(run: Run) {
 type Handler = (req: Request, res: Response) => unknown;
 const wrap = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => Promise.resolve(fn(req, res)).catch(next);
 
-export function createApp(cfg: Config, store: RunStore, pipeline: Pipeline, auth: Auth) {
+export function createApp(cfg: Config, store: RunStore, pipeline: Orchestrator, auth: Auth) {
   const app = express();
   app.disable("x-powered-by");
   app.set("trust proxy", 1);
@@ -120,6 +129,7 @@ export function createApp(cfg: Config, store: RunStore, pipeline: Pipeline, auth
       mode: cfg.llmMode,
       provider: cfg.provider,
       model: cfg.llmMode === "live" ? cfg.model : "mock",
+      models: cfg.llmMode === "live" ? cfg.models : null,
       execution: cfg.execution,
       maxIdeaChars: cfg.maxIdeaChars,
       maxReworkCycles: cfg.maxReworkCycles,

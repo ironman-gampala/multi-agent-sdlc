@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import { createApp } from "../src/app.js";
 import { Auth } from "../src/auth.js";
-import { MockRunner } from "../src/agents/runner.js";
+
 import { setup, waitDone } from "./helpers.js";
 
 async function serve() {
-  const ctx = await setup(new MockRunner(0));
+  const ctx = await setup();
   // setup() adds a user directly; start from an empty user table to test first-user sign-up.
   ctx.db.prepare("DELETE FROM users").run();
   const auth = new Auth(ctx.db, { allowSignup: false, secureCookies: false });

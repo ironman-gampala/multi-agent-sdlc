@@ -1,90 +1,69 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ApiError } from "@google/genai";
-import { loadConfig } from "../src/config.js";
+import { z } from "zod";
 import { costUsd } from "../src/cost.js";
-import { GeminiRunner, geminiJsonSchema } from "../src/agents/gemini.js";
-import { mockOutput } from "../src/agents/mock.js";
-import { QaOutput, SreOutput } from "../src/agents/schemas.js";
+import { GeminiProvider, geminiSchema } from "../src/llm/gemini.js";
+import { toolDef, tool } from "../src/agents/agent.js";
 import "./helpers.js";
 
-const cfg = loadConfig({ GEMINI_API_KEY: "test-key" });
-
-function fakeClient(reply: (params: any) => any) {
+function fake(replies: ((params: any) => any)[]) {
   const calls: any[] = [];
-  return {
-    calls,
-    client: {
-      models: {
-        generateContent: async (params: any) => {
-          calls.push(params);
-          return reply(params);
-        },
+  const client = {
+    models: {
+      generateContent: async (params: any) => {
+        calls.push(structuredClone({ ...params, config: { ...params.config, abortSignal: undefined } }));
+        return replies.shift()!(params);
       },
-    } as any,
-  };
+    },
+  } as any;
+  return { calls, client };
 }
 
-test("config picks Gemini when GEMINI_API_KEY is set, Claude stays available", () => {
-  assert.equal(cfg.provider, "gemini");
-  assert.equal(cfg.llmMode, "live");
-  assert.equal(cfg.model, "gemini-4-hydrogen");
-  assert.equal(loadConfig({ GEMINI_API_KEY: "g", ANTHROPIC_API_KEY: "a" }).provider, "gemini");
-  assert.equal(loadConfig({ GEMINI_API_KEY: "g", ANTHROPIC_API_KEY: "a", AGENT_PROVIDER: "claude" }).model, "claude-opus-5-5");
-  assert.equal(loadConfig({ GEMINI_API_KEY: "g", GEMINI_MODEL: "gemini-4-carbon" }).model, "gemini-4-carbon");
-  assert.throws(() => loadConfig({ AGENT_PROVIDER: "gemini", LLM_MODE: "live" }), /GEMINI_API_KEY/);
-  assert.throws(() => loadConfig({ GEMINI_THINKING_LEVEL: "huge" }), /GEMINI_THINKING_LEVEL/);
-  assert.equal(loadConfig({}).llmMode, "mock");
+const addTool = tool({ name: "add", description: "Add two numbers", schema: z.object({ a: z.number().int(), b: z.number().nullable() }), run: async ({ a, b }) => a + (b ?? 0) });
+
+test("tool schemas are converted to the JSON Schema subset Gemini accepts", () => {
+  const def = toolDef(addTool);
+  const json = JSON.stringify(geminiSchema(def.parameters));
+  assert.doesNotMatch(json, /"\$schema"|"minimum"|"maximum"/);
+  assert.match(json, /"anyOf":\[\{"type":"number"\},\{"type":"null"\}\]/);
 });
 
-test("schemas are converted to the JSON Schema subset Gemini accepts", () => {
-  for (const schema of [QaOutput, SreOutput]) {
-    const json = JSON.stringify(geminiJsonSchema(schema));
-    assert.doesNotMatch(json, /"\$schema"|"minimum"|"maximum"/);
-    assert.doesNotMatch(json, /"type":\[/, "nullable types become anyOf");
-  }
-  assert.match(JSON.stringify(geminiJsonSchema(SreOutput)), /"anyOf":\[\{"type":"string".*?\},\{"type":"null"\}\]/);
+test("a Gemini conversation does function calling and keeps the model's parts (thought signatures) in history", async () => {
+  const modelTurn = { role: "model", parts: [{ functionCall: { id: "c1", name: "add", args: { a: 2, b: 3 } }, thoughtSignature: "sig-abc" }] };
+  const { client, calls } = fake([
+    () => ({ candidates: [{ content: modelTurn, finishReason: "STOP" }], modelVersion: "gemini-4-hydrogen", usageMetadata: { promptTokenCount: 1000, cachedContentTokenCount: 200, candidatesTokenCount: 50, thoughtsTokenCount: 50 } }),
+    () => ({ candidates: [{ content: { role: "model", parts: [{ text: "The answer is 5." }] }, finishReason: "STOP" }], modelVersion: "gemini-4-hydrogen", usageMetadata: {} }),
+  ]);
+  const conv = new GeminiProvider("k", null, client).start({ role: "pm", model: "gemini-4-hydrogen", system: "You add.", tools: [toolDef(addTool)] });
+
+  const t1 = await conv.next({ text: "Add 2 and 3" });
+  assert.deepEqual(t1.toolCalls, [{ id: "c1", name: "add", args: { a: 2, b: 3 } }]);
+  assert.equal(t1.stop, "tool_use");
+  assert.deepEqual(t1.usage, { inputTokens: 800, outputTokens: 100, cacheReadTokens: 200, cacheWriteTokens: 0 });
+  assert.equal(calls[0].config.systemInstruction, "You add.");
+  assert.equal(calls[0].config.tools[0].functionDeclarations[0].name, "add");
+
+  const t2 = await conv.next({ toolResults: [{ id: "c1", name: "add", result: 5 }] });
+  assert.equal(t2.text, "The answer is 5.");
+  assert.equal(t2.stop, "end");
+  // History sent on turn 2: user text, the model's exact parts (with signature), then our function response.
+  const hist = calls[1].contents;
+  assert.equal(hist.length, 3);
+  assert.equal(hist[1].parts[0].thoughtSignature, "sig-abc");
+  assert.deepEqual(hist[2].parts[0].functionResponse, { id: "c1", name: "add", response: { output: 5 } });
+  // 800 in x $1.50 + 200 cached x $0.15 + 100 out x $7.50, per 1M tokens
+  assert.equal(costUsd("gemini-4-hydrogen", t1.usage!), 0.002);
 });
 
-test("a Gemini call sends the schema and returns validated output, usage and model", async () => {
-  const expected = mockOutput("pm", { idea: "shop", attempt: 1 });
-  const { client, calls } = fakeClient(() => ({
-    text: JSON.stringify(expected),
-    modelVersion: "gemini-3.8-flash-001",
-    candidates: [{ finishReason: "STOP" }],
-    usageMetadata: { promptTokenCount: 10_000, cachedContentTokenCount: 2_000, candidatesTokenCount: 3_000, thoughtsTokenCount: 1_000 },
-  }));
-  const r = await new GeminiRunner(cfg, client).run("pm", { idea: "shop", attempt: 1 });
-  assert.deepEqual(r.output, expected);
-  assert.equal(r.simulated, false);
-  assert.deepEqual(r.usage, { inputTokens: 8_000, outputTokens: 4_000, cacheReadTokens: 2_000, cacheWriteTokens: 0 });
-  assert.equal(r.model, "gemini-3.8-flash-001");
-  // 8k*0.75 + 2k*0.075 + 4k*3.75 per 1M = 0.006 + 0.00015 + 0.015
-  assert.equal(costUsd(r.model!, r.usage!), 0.0212);
-  const p = calls[0];
-  assert.equal(p.model, "gemini-4-hydrogen");
-  assert.equal(p.config.responseMimeType, "application/json");
-  assert.ok(p.config.responseJsonSchema);
-  assert.match(p.config.systemInstruction, /Product Manager agent/);
-  assert.equal(p.config.thinkingConfig, undefined, "thinking level is only sent when configured");
-});
-
-test("Gemini failures become clear, honest errors", async () => {
-  const run = (reply: () => any) => new GeminiRunner(cfg, fakeClient(reply).client).run("qa", { idea: "x", attempt: 1 });
-  await assert.rejects(run(() => ({ text: '{"partial":', candidates: [{ finishReason: "MAX_TOKENS" }], usageMetadata: {} })), /ran out of output tokens/);
-  await assert.rejects(run(() => ({ text: "not json", candidates: [{ finishReason: "STOP" }], usageMetadata: {} })), /not valid JSON/);
-  await assert.rejects(run(() => ({ text: '{"verdict":"PASS"}', candidates: [{ finishReason: "STOP" }], usageMetadata: {} })), /did not match its schema/);
-  await assert.rejects(run(() => ({ text: "", promptFeedback: { blockReason: "SAFETY" }, usageMetadata: {} })), /blocked/);
-  await assert.rejects(
-    run(() => {
-      throw new ApiError({ message: "quota", status: 429 });
-    }),
-    /quota/,
-  );
-  await assert.rejects(
-    run(() => {
-      throw new ApiError({ message: "API key not valid", status: 400 });
-    }),
-    /key was rejected/,
-  );
+test("Gemini failures become clear errors; a failed turn can be retried", async () => {
+  const conv = (fn: () => any) => new GeminiProvider("k", null, fake([fn, () => ({ candidates: [{ content: { role: "model", parts: [{ text: "ok" }] } }] })]).client).start({ role: "qa", model: "gemini-4-carbon", system: "", tools: [] });
+  await assert.rejects(conv(() => { throw new ApiError({ message: "quota", status: 429 }); }).next({ text: "x" }), /quota or rate limit hit on gemini-4-carbon/);
+  await assert.rejects(conv(() => { throw new ApiError({ message: "busy", status: 503 }); }).next({ text: "x" }), /overloaded \(503\)/);
+  await assert.rejects(conv(() => { throw new ApiError({ message: "API key not valid", status: 400 }); }).next({ text: "x" }), /key was rejected/);
+  await assert.rejects(conv(() => ({ promptFeedback: { blockReason: "SAFETY" } })).next({ text: "x" }), /blocked/);
+  // After a failed turn the same input can be sent again (history was rolled back).
+  const c = conv(() => { throw new ApiError({ message: "busy", status: 503 }); });
+  await assert.rejects(c.next({ text: "x" }));
+  assert.equal((await c.next({ text: "x" })).text, "ok");
 });

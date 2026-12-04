@@ -1,80 +1,146 @@
-import type { StageId, StageOutputMap } from "./agents/schemas.js";
+export type Role = "pm" | "engineer" | "qa" | "sre";
+export type Actor = Role | "supervisor" | "user";
+export type StageId = Role;
 
-export type { StageId };
+export const ROLES: Role[] = ["pm", "engineer", "qa", "sre"];
+export const ROLE_TITLE: Record<Role, string> = { pm: "Product Manager", engineer: "Engineer", qa: "QA", sre: "SRE" };
 
-export const STAGES: { id: StageId; title: string }[] = [
-  { id: "pm", title: "Product Manager" },
-  { id: "engineer", title: "Engineer" },
-  { id: "qa", title: "QA" },
-  { id: "sre", title: "SRE" },
-];
-
-export const NEXT_STAGE: Record<StageId, StageId | null> = { pm: "engineer", engineer: "qa", qa: "sre", sre: null };
-
-// One card on the kanban board = one attempt of one stage in one run.
-export type TaskStatus =
-  | "running"
-  | "awaiting_approval" // gate passed, waiting for the user (manual approval mode)
-  | "passed" // gate passed and handed off
-  | "rejected" // sent back (QA REJECT, SRE BLOCKED, failed gate, or the user sent it back)
-  | "error"; // agent call or execution failed
-
-/** Output of a real command run in the sandbox (tests, build, deploy checks). */
+/** Output of a real command run in the sandbox (build, tests, deploy, smoke check). */
 export interface ExecResult {
   label: string;
   command: string;
   exitCode: number | null; // null = timed out or could not start
   durationMs: number;
-  output: string; // stdout+stderr, tail-truncated
+  output: string;
   passed: boolean;
+}
+
+/** One thing an agent did: a tool call, a message, a note, a guardrail decision. */
+export interface AgentStep {
+  at: string;
+  kind: "tool" | "message" | "note" | "text" | "guardrail";
+  name: string;
+  detail: string;
+  ok: boolean;
+}
+
+export type TaskStatus =
+  | "running"
+  | "awaiting_approval" // gate passed, waiting for the user (manual approval mode)
+  | "passed" // gate passed (code-verified) and handed off
+  | "rejected" // QA REJECT, SRE BLOCKED, or the user sent it back
+  | "error"; // model/tool failure, step limit, cancelled
+
+export interface Usage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+}
+
+export interface HandoffPacket {
+  stageCompleted: string;
+  keyArtifactsDecisions: string[];
+  assumptionsConstraints: string[];
+  openRisksEdgeCases: string[];
+  nextOwnerRequiredAction: string;
+}
+
+export interface GateCheck {
+  item: string;
+  status: "pass" | "fail" | "assumed" | "simulated";
+  note: string;
+}
+
+export interface Finding {
+  severity: "Blocker" | "Major" | "Minor";
+  title: string;
+  reproductionSteps: string;
+  requiredFix: string;
+}
+
+/** What an agent handed in through its finish tool, after code verified it. */
+export interface TaskOutput {
+  artifactMarkdown: string;
+  gateChecklist: GateCheck[];
+  handoff: HandoffPacket;
+  verdict?: "PASS" | "REJECT";
+  releaseStatus?: "READY_TO_DEPLOY" | "BLOCKED_RETURN_TO_ENGINEER" | "BLOCKED_RETURN_TO_PM";
+  findings?: Finding[];
+  extra?: Record<string, unknown>;
 }
 
 export interface Task {
   id: string;
   runId: string;
-  stage: StageId;
+  stage: Role;
+  mode: "main" | "prep"; // "prep" = QA writing tests in parallel with the Engineer
   attempt: number;
   status: TaskStatus;
-  reason: string;
+  reason: string; // the supervisor's instructions for this assignment
+  model: string;
   startedAt: string | null;
   finishedAt: string | null;
-  output: StageOutputMap[StageId] | null;
+  output: TaskOutput | null;
   error: string | null;
   simulated: boolean;
-  usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number } | null;
-  model: string | null;
+  usage: Usage | null;
   costUsd: number;
-  exec: ExecResult[]; // real execution evidence for this attempt
-  userNote: string | null; // approval / send-back / edit note from the user
+  exec: ExecResult[];
+  steps: AgentStep[];
+  userNote: string | null;
+}
+
+export interface AgentMessage {
+  id: string;
+  at: string;
+  from: Actor;
+  to: Role | "all";
+  text: string;
+  readBy: Role[];
+}
+
+export interface Decision {
+  at: string;
+  action: string;
+  detail: string;
+  allowed: boolean;
+  reason: string | null; // why a guardrail refused it
+}
+
+/** Shared run memory every agent can read. Gate fields are written only by code. */
+export interface Blackboard {
+  notes: { at: string; from: Actor; text: string }[];
+  spec: string | null;
+  engineerNotes: string | null;
+  qaReport: string | null;
+  srePlan: string | null;
+  codeVersion: number; // bumps on every Engineer file change
+  qaTestsVersion: number; // bumps on every QA test change
+  gates: {
+    pm: boolean;
+    engineer: number | null; // code version the Engineer's gate passed on
+    qa: number | null; // code version QA passed (real tests green)
+    sre: boolean;
+  };
+  imageTag: string | null; // image built from the QA-passed version
+  feedback: Partial<Record<Role, string>>; // open rework instructions per role
 }
 
 export type RunStatus =
   | "queued"
   | "running"
   | "awaiting_approval"
-  | "deployed" // really running in local Docker
-  | "deployed_simulated" // no Docker available: plan only
+  | "deployed"
+  | "deployed_simulated"
   | "blocked"
   | "failed"
   | "interrupted";
 
 export interface RunEvent {
   at: string;
-  kind: "info" | "gate" | "rework" | "error" | "user";
+  kind: "info" | "gate" | "rework" | "error" | "user" | "supervisor";
   message: string;
-}
-
-/** Everything needed to continue a run after a pause, an approval or a restart. */
-export interface RunState {
-  next: StageId | null;
-  pmSpec?: string;
-  engineerArtifact?: string;
-  qaReport?: string;
-  pmFeedback?: string;
-  engFeedback?: string;
-  sameStageFeedback?: string; // user sent the stage back to itself
-  imageTag?: string; // Docker image QA built and tested; SRE deploys exactly this image
-  pendingApproval?: { stage: StageId; taskId: string; next: StageId | null };
 }
 
 export interface Deployment {
@@ -94,17 +160,22 @@ export interface Run {
   createdAt: string;
   updatedAt: string;
   status: RunStatus;
-  currentStage: StageId | null;
+  currentStage: Role | null;
   mode: "live" | "mock";
-  model: string;
+  model: string; // supervisor model (kept for older clients)
+  models: Record<Role | "supervisor", string>;
   execution: "docker" | "off";
   approvalMode: "auto" | "manual";
   budgetUsd: number;
   costUsd: number;
+  supervisorCostUsd: number;
   tasks: Task[];
   events: RunEvent[];
+  messages: AgentMessage[];
+  decisions: Decision[];
+  blackboard: Blackboard;
   reworkCycles: { qa: number; sre: number; pm: number };
-  state: RunState;
+  pendingApproval: { taskId: string; stage: Role } | null;
   deployment: Deployment | null;
   finalSummary: string | null;
 }

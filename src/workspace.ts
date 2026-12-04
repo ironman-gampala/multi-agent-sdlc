@@ -1,6 +1,9 @@
 import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { SourceFile } from "./agents/schemas.js";
+export interface SourceFile {
+  path: string;
+  content: string;
+}
 
 export const LIMITS = { maxFiles: 60, maxFileBytes: 100_000, maxTotalBytes: 1_500_000 };
 
