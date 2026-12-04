@@ -19,7 +19,7 @@ The Engineer and QA run in parallel: QA writes tests from the spec while the cod
 
 ![Run details: supervisor decisions and agent messages](docs/images/run-drawer.png)
 
-[ARCHITECTURE.md](ARCHITECTURE.md) covers the design in detail, with diagrams.
+[ARCHITECTURE.md](ARCHITECTURE.md) covers the design in detail, with diagrams: agents, guardrails, the sandbox, storage, tracing, evals and security.
 
 ## Requirements
 
@@ -157,6 +157,7 @@ Mounting the Docker socket lets the app build and run generated code on the host
 - **Single machine:** SQLite and the local Docker daemon tie the app to one host. Deployed apps run on that host only, so there is no public hosting step.
 - **Parallel work:** only the Engineer and QA prep run in parallel.
 - **Messages:** a message reaches an agent on its next turn. Agents cannot interrupt each other.
+- **Deployed apps can reach the network:** tests run with no network, but deployed containers use Docker's default bridge network, so they can make outbound requests.
 - **Gemini free tier:** keys on the free tier hit per-day request limits quickly, and the Gemini 4 Carbon and Neon models are not available on it at all.
 
 ## Project layout
