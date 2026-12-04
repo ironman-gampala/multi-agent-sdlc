@@ -1,18 +1,19 @@
 import express, { type NextFunction, type Request, type Response } from "express";
-import { timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { Auth, AuthError, requireUser } from "./auth.js";
 import type { Config } from "./config.js";
 import { log } from "./logger.js";
-import type { Pipeline } from "./pipeline.js";
+import { UserError, type Decision, type Pipeline } from "./pipeline.js";
 import { runToMarkdown } from "./report.js";
 import type { RunStore } from "./store.js";
 import type { Run } from "./types.js";
+import { WorkspaceError } from "./workspace.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(here, "..", "public");
 
-/** Board-sized view of a run: card metadata without the (large) artifacts. */
+/** Board-sized view of a run: card metadata without the large artifacts. */
 export function liteRun(run: Run) {
   return {
     id: run.id,
@@ -21,10 +22,17 @@ export function liteRun(run: Run) {
     currentStage: run.currentStage,
     mode: run.mode,
     model: run.model,
+    execution: run.execution,
+    approvalMode: run.approvalMode,
+    budgetUsd: run.budgetUsd,
+    costUsd: run.costUsd,
     createdAt: run.createdAt,
     updatedAt: run.updatedAt,
     reworkCycles: run.reworkCycles,
     finalSummary: run.finalSummary,
+    deployment: run.deployment,
+    canResume: ["interrupted", "failed", "blocked"].includes(run.status) && Boolean(run.state.next),
+    pendingApproval: run.state.pendingApproval ?? null,
     lastEvent: run.events[run.events.length - 1] ?? null,
     tasks: run.tasks.map((t) => ({
       id: t.id,
@@ -36,33 +44,32 @@ export function liteRun(run: Run) {
       startedAt: t.startedAt,
       finishedAt: t.finishedAt,
       error: t.error,
-      verdict: t.output && "verdict" in t.output ? t.output.verdict : null,
-      releaseStatus: t.output && "releaseStatus" in t.output ? t.output.releaseStatus : null,
+      costUsd: t.costUsd,
+      execPassed: t.exec.filter((e) => e.passed).length,
+      execFailed: t.exec.filter((e) => !e.passed).length,
+      verdict: t.output && "verdict" in t.output ? (t.stage === "qa" && t.status === "rejected" ? "REJECT" : t.output.verdict) : null,
       nextOwner: t.output?.handoff.nextOwnerRequiredAction ?? null,
     })),
   };
 }
 
-function safeEqual(a: string, b: string) {
-  const x = Buffer.from(a);
-  const y = Buffer.from(b);
-  return x.length === y.length && timingSafeEqual(x, y);
-}
+type Handler = (req: Request, res: Response) => unknown;
+const wrap = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => Promise.resolve(fn(req, res)).catch(next);
 
-export function createApp(cfg: Config, store: RunStore, pipeline: Pipeline) {
+export function createApp(cfg: Config, store: RunStore, pipeline: Pipeline, auth: Auth) {
   const app = express();
   app.disable("x-powered-by");
-  app.set("trust proxy", true);
+  app.set("trust proxy", 1);
 
   app.use((req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("X-Frame-Options", "DENY");
-    res.setHeader("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:");
+    res.setHeader("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'");
     const started = Date.now();
     res.on("finish", () => {
       if (req.path === "/healthz" || req.path === "/api/events") return;
-      log.info("http", { method: req.method, path: req.path, status: res.statusCode, ms: Date.now() - started });
+      log.info("http", { method: req.method, path: req.path, status: res.statusCode, ms: Date.now() - started, user: req.user?.id });
     });
     next();
   });
@@ -70,69 +77,156 @@ export function createApp(cfg: Config, store: RunStore, pipeline: Pipeline) {
   app.get("/healthz", (_req, res) => res.json({ ok: true }));
   app.get("/readyz", (_req, res) => res.json({ ok: true, mode: cfg.llmMode, activeRuns: pipeline.activeCount }));
 
-  // Optional bearer token for every /api route (set APP_TOKEN when hosting publicly).
-  // EventSource cannot send headers, so /api/events also accepts ?token=.
-  app.use("/api", (req: Request, res: Response, next: NextFunction) => {
-    if (!cfg.appToken) return next();
-    const header = req.header("authorization") ?? "";
-    const given = header.startsWith("Bearer ") ? header.slice(7) : typeof req.query.token === "string" ? req.query.token : "";
-    if (given && safeEqual(given, cfg.appToken)) return next();
-    res.status(401).json({ error: "unauthorized" });
+  // CSRF defence: every state-changing API call must be JSON (a cross-site form
+  // cannot send that without a CORS preflight), on top of SameSite=Lax cookies.
+  app.use("/api", (req, res, next) => {
+    if (req.method !== "GET" && req.method !== "HEAD" && !req.is("application/json")) {
+      return res.status(415).json({ error: "Send JSON (Content-Type: application/json)." });
+    }
+    next();
   });
+  app.use("/api", express.json({ limit: "256kb" }));
+  app.use("/api", auth.middleware);
 
-  app.use("/api", express.json({ limit: "64kb" }));
+  // ---- auth ----
+  const attempts = new Map<string, number[]>();
+  const limitAuth = (req: Request, res: Response, next: NextFunction) => {
+    const key = req.ip ?? "unknown";
+    const recent = (attempts.get(key) ?? []).filter((t) => Date.now() - t < 5 * 60_000);
+    if (recent.length >= 10) return res.status(429).json({ error: "Too many attempts. Wait a few minutes." });
+    attempts.set(key, [...recent, Date.now()]);
+    next();
+  };
+  const str = (v: unknown) => (typeof v === "string" ? v : "");
+
+  app.get("/api/auth/me", (req, res) => res.json({ user: req.user ?? null, signupOpen: auth.signupOpen() }));
+  app.post("/api/auth/signup", limitAuth, wrap(async (req, res) => {
+    const user = await auth.signup(str(req.body?.email), str(req.body?.password));
+    auth.createSession(res, user);
+    res.status(201).json({ user });
+  }));
+  app.post("/api/auth/login", limitAuth, wrap(async (req, res) => {
+    const user = await auth.login(str(req.body?.email), str(req.body?.password));
+    auth.createSession(res, user);
+    res.json({ user });
+  }));
+  app.post("/api/auth/logout", (req, res) => {
+    auth.destroySession(req, res);
+    res.json({ ok: true });
+  });
 
   app.get("/api/config", (_req, res) => {
     res.json({
       mode: cfg.llmMode,
       model: cfg.llmMode === "live" ? cfg.model : "mock",
+      execution: cfg.execution,
       maxIdeaChars: cfg.maxIdeaChars,
       maxReworkCycles: cfg.maxReworkCycles,
-      authRequired: Boolean(cfg.appToken),
+      defaultBudgetUsd: cfg.defaultBudgetUsd,
+      maxBudgetUsd: cfg.maxBudgetUsd,
+      allowedDeps: cfg.allowedDeps,
     });
   });
 
-  app.get("/api/runs", (_req, res) => {
-    res.json({ runs: store.list().slice(0, 100).map(liteRun) });
+  // ---- runs (all scoped to the signed-in user) ----
+  app.use("/api/runs", requireUser);
+  app.use("/api/events", requireUser);
+
+  const own = (req: Request, res: Response): Run | undefined => {
+    const run = store.getForUser(String(req.params.id), req.user!.id);
+    if (!run) res.status(404).json({ error: "not found" });
+    return run;
+  };
+
+  app.get("/api/runs", (req, res) => {
+    res.json({ runs: store.listForUser(req.user!.id).map(liteRun) });
   });
 
-  // Simple per-client limit on starting runs: each run makes several model calls.
   const starts = new Map<string, number[]>();
-  app.post("/api/runs", async (req, res) => {
-    const idea = typeof req.body?.idea === "string" ? req.body.idea.trim() : "";
+  app.post("/api/runs", (req, res) => {
+    const idea = str(req.body?.idea).trim();
     if (idea.length < 3) return res.status(400).json({ error: "Describe the idea in at least 3 characters." });
     if (idea.length > cfg.maxIdeaChars) return res.status(400).json({ error: `The idea is longer than ${cfg.maxIdeaChars} characters.` });
-
-    const key = req.ip ?? "unknown";
+    const approvalMode = req.body?.approvalMode === "manual" ? "manual" : "auto";
+    const budgetRaw = req.body?.budgetUsd;
+    const budgetUsd = budgetRaw === undefined || budgetRaw === null || budgetRaw === "" ? cfg.defaultBudgetUsd : Number(budgetRaw);
+    if (!Number.isFinite(budgetUsd) || budgetUsd <= 0 || budgetUsd > cfg.maxBudgetUsd) {
+      return res.status(400).json({ error: `Budget must be between $0.01 and $${cfg.maxBudgetUsd}.` });
+    }
+    const key = req.user!.id;
     const recent = (starts.get(key) ?? []).filter((t) => Date.now() - t < 60_000);
     if (recent.length >= 5) return res.status(429).json({ error: "Too many runs started in the last minute. Try again shortly." });
     starts.set(key, [...recent, Date.now()]);
-
-    const run = await pipeline.createRun(idea);
+    const run = pipeline.createRun(req.user!.id, idea, { approvalMode, budgetUsd });
     res.status(201).json({ run: liteRun(run) });
   });
 
   app.get("/api/runs/:id", (req, res) => {
-    const run = store.get(req.params.id);
-    if (!run) return res.status(404).json({ error: "not found" });
-    res.json({ run });
+    const run = own(req, res);
+    if (run) res.json({ run });
   });
 
   app.get("/api/runs/:id/report.md", (req, res) => {
-    const run = store.get(req.params.id);
-    if (!run) return res.status(404).json({ error: "not found" });
+    const run = own(req, res);
+    if (!run) return;
     res.type("text/markdown").setHeader("Content-Disposition", `inline; filename="run-${run.id}.md"`);
     res.send(runToMarkdown(run));
   });
 
+  app.get("/api/runs/:id/files", wrap(async (req, res) => {
+    const run = own(req, res);
+    if (run) res.json({ files: await pipeline.workspace(run.id).list() });
+  }));
+
+  app.get("/api/runs/:id/file", wrap(async (req, res) => {
+    const run = own(req, res);
+    if (!run) return;
+    try {
+      res.type("text/plain").send(await pipeline.workspace(run.id).read(str(req.query.path)));
+    } catch (err) {
+      res.status(err instanceof WorkspaceError ? 400 : 404).json({ error: "file not found" });
+    }
+  }));
+
   app.post("/api/runs/:id/cancel", (req, res) => {
-    const run = store.get(req.params.id);
-    if (!run) return res.status(404).json({ error: "not found" });
-    res.json({ cancelled: pipeline.cancel(run.id) });
+    const run = own(req, res);
+    if (run) res.json({ cancelled: pipeline.cancel(run.id) });
   });
 
-  // Server-Sent Events: the board subscribes once and gets every run change live.
+  app.post("/api/runs/:id/resume", (req, res) => {
+    const run = own(req, res);
+    if (!run) return;
+    const extra = Number(req.body?.extraBudgetUsd ?? 0);
+    if (!Number.isFinite(extra) || extra < 0 || extra > cfg.maxBudgetUsd) return res.status(400).json({ error: "Invalid extra budget." });
+    res.json({ run: liteRun(pipeline.resume(run.id, extra)) });
+  });
+
+  app.post("/api/runs/:id/decision", (req, res) => {
+    const run = own(req, res);
+    if (!run) return;
+    const action = req.body?.action;
+    let d: Decision;
+    if (action === "approve") d = { action, note: str(req.body?.note).slice(0, 2000) || undefined };
+    else if (action === "send_back") {
+      const note = str(req.body?.note).trim();
+      if (!note) return res.status(400).json({ error: "Say what should change." });
+      d = { action, note: note.slice(0, 4000) };
+    } else if (action === "edit") {
+      const md = str(req.body?.artifactMarkdown);
+      if (!md.trim() || md.length > 100_000) return res.status(400).json({ error: "The edited artifact is empty or too long." });
+      d = { action, artifactMarkdown: md, note: str(req.body?.note).slice(0, 2000) || undefined };
+    } else return res.status(400).json({ error: "action must be approve, send_back or edit" });
+    res.json({ run: liteRun(pipeline.decide(run.id, d)) });
+  });
+
+  app.post("/api/runs/:id/deployment/stop", wrap(async (req, res) => {
+    const run = own(req, res);
+    if (run) res.json({ run: liteRun(await pipeline.stopDeployment(run.id)) });
+  }));
+
+  // Server-Sent Events: each user only receives their own runs.
   app.get("/api/events", (req, res) => {
+    const userId = req.user!.id;
     res.writeHead(200, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache, no-transform",
@@ -140,7 +234,9 @@ export function createApp(cfg: Config, store: RunStore, pipeline: Pipeline) {
       "X-Accel-Buffering": "no",
     });
     res.write(`retry: 3000\n\n`);
-    const send = (run: Run) => res.write(`event: run\ndata: ${JSON.stringify(liteRun(run))}\n\n`);
+    const send = (run: Run) => {
+      if (run.userId === userId) res.write(`event: run\ndata: ${JSON.stringify(liteRun(run))}\n\n`);
+    };
     const ping = setInterval(() => res.write(`: ping\n\n`), 25_000);
     store.on("run", send);
     req.on("close", () => {
@@ -150,9 +246,11 @@ export function createApp(cfg: Config, store: RunStore, pipeline: Pipeline) {
   });
 
   app.use("/api", (_req, res) => res.status(404).json({ error: "not found" }));
-  app.use(express.static(PUBLIC_DIR, { index: "index.html", maxAge: "5m" }));
+  app.use(express.static(PUBLIC_DIR, { index: "index.html", maxAge: "1m" }));
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof AuthError) return res.status(err.status).json({ error: err.message });
+    if (err instanceof UserError) return res.status(409).json({ error: err.message });
     const status = typeof err === "object" && err && "status" in err && typeof err.status === "number" ? err.status : 500;
     if (status >= 500) log.error("http.error", { err: String(err) });
     res.status(status).json({ error: status >= 500 ? "internal error" : "bad request" });

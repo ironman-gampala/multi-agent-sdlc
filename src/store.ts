@@ -1,73 +1,61 @@
 import { EventEmitter } from "node:events";
-import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
-import path from "node:path";
-import type { Run } from "./types.js";
+import type { DB } from "./db.js";
 import { log } from "./logger.js";
+import type { Run } from "./types.js";
 
 const ID_RE = /^[a-z0-9-]{8,64}$/;
 
 /**
- * File-backed run store. Each run is one JSON file, written atomically
- * (write temp file, then rename) so a crash never leaves a half-written run.
- * Emits "run" whenever a run changes so the SSE endpoint can push it live.
+ * SQLite-backed run store. Each run is one row (indexed columns + the full
+ * run document as JSON). Emits "run" on every save so the SSE endpoint can
+ * push it live to the run's owner.
  */
 export class RunStore extends EventEmitter {
-  private runs = new Map<string, Run>();
-  private writes = new Map<string, Promise<void>>();
-
-  constructor(private dir: string) {
+  constructor(private db: DB) {
     super();
     this.setMaxListeners(0);
   }
 
-  async init(): Promise<void> {
-    await mkdir(this.dir, { recursive: true });
-    for (const file of await readdir(this.dir)) {
-      if (!file.endsWith(".json")) continue;
-      try {
-        const run = JSON.parse(await readFile(path.join(this.dir, file), "utf8")) as Run;
-        // A run still in flight when the process stopped cannot resume mid-call.
-        if (run.status === "running" || run.status === "queued") {
-          run.status = "interrupted";
-          for (const t of run.tasks) if (t.status === "running" || t.status === "queued") t.status = "error";
-          run.events.push({ at: new Date().toISOString(), kind: "error", message: "Server restarted while this run was in progress. Start it again." });
-          await this.save(run);
-        }
-        this.runs.set(run.id, run);
-      } catch (err) {
-        log.warn("store.load_failed", { file, err: String(err) });
-      }
+  /** Runs that were mid-flight when the process stopped cannot resume mid-call. */
+  recoverInterrupted(): number {
+    const rows = this.db.prepare("SELECT doc FROM runs WHERE status IN ('running','queued')").all() as { doc: string }[];
+    for (const { doc } of rows) {
+      const run = JSON.parse(doc) as Run;
+      run.status = "interrupted";
+      for (const t of run.tasks) if (t.status === "running") (t.status = "error"), (t.error = "Interrupted by a server restart");
+      run.events.push({ at: new Date().toISOString(), kind: "error", message: "Server restarted while this run was in progress. Press Resume to continue from the stage that was running." });
+      this.save(run);
     }
-    log.info("store.loaded", { runs: this.runs.size, dir: this.dir });
+    if (rows.length) log.warn("store.recovered_interrupted", { runs: rows.length });
+    return rows.length;
   }
 
-  list(): Run[] {
-    return [...this.runs.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  listForUser(userId: string, limit = 100): Run[] {
+    return (this.db.prepare("SELECT doc FROM runs WHERE user_id = ? ORDER BY created_at DESC LIMIT ?").all(userId, limit) as { doc: string }[]).map(
+      (r) => JSON.parse(r.doc) as Run,
+    );
   }
 
   get(id: string): Run | undefined {
-    return ID_RE.test(id) ? this.runs.get(id) : undefined;
+    if (!ID_RE.test(id)) return undefined;
+    const row = this.db.prepare("SELECT doc FROM runs WHERE id = ?").get(id) as { doc: string } | undefined;
+    return row ? (JSON.parse(row.doc) as Run) : undefined;
   }
 
-  async save(run: Run): Promise<void> {
+  getForUser(id: string, userId: string): Run | undefined {
+    const run = this.get(id);
+    return run && run.userId === userId ? run : undefined;
+  }
+
+  save(run: Run): void {
     if (!ID_RE.test(run.id)) throw new Error("invalid run id");
     run.updatedAt = new Date().toISOString();
-    this.runs.set(run.id, run);
+    this.db
+      .prepare(
+        `INSERT INTO runs (id, user_id, status, created_at, updated_at, doc) VALUES (@id, @userId, @status, @createdAt, @updatedAt, @doc)
+         ON CONFLICT(id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at, doc = excluded.doc`,
+      )
+      .run({ id: run.id, userId: run.userId, status: run.status, createdAt: run.createdAt, updatedAt: run.updatedAt, doc: JSON.stringify(run) });
     this.emit("run", run);
-    // Serialise writes per run so an older snapshot can never overwrite a newer one.
-    const prev = this.writes.get(run.id) ?? Promise.resolve();
-    const snapshot = JSON.stringify(run, null, 2);
-    const next = prev.then(async () => {
-      const file = path.join(this.dir, `${run.id}.json`);
-      const tmp = `${file}.${process.pid}.tmp`;
-      await writeFile(tmp, snapshot);
-      await rename(tmp, file);
-    });
-    this.writes.set(run.id, next.catch((err) => log.error("store.write_failed", { runId: run.id, err: String(err) })));
-    await next;
-  }
-
-  async flush(): Promise<void> {
-    await Promise.allSettled([...this.writes.values()]);
   }
 }
