@@ -157,11 +157,14 @@ export class DockerSandbox implements Sandbox {
             ...(c.asAdmin && d.adminToken ? { Authorization: `Bearer ${d.adminToken}` } : {}),
           },
           body: c.method !== "GET" && c.jsonBody ? c.jsonBody : undefined,
+          // Never follow redirects: a 302 must be checked as a 302, not as the page it points to.
+          redirect: "manual",
           signal: AbortSignal.timeout(10_000),
         });
+        const location = res.headers.get("location");
         const body = (await res.text()).slice(0, 2000);
         passed = res.status === c.expectStatus && (!c.expectBodyContains || body.includes(c.expectBodyContains));
-        detail = `status ${res.status} (expected ${c.expectStatus})${c.expectBodyContains ? `, body ${body.includes(c.expectBodyContains) ? "contains" : "does NOT contain"} "${c.expectBodyContains}"` : ""}\n${body.slice(0, 500)}`;
+        detail = `status ${res.status} (expected ${c.expectStatus})${location ? `, Location: ${location}` : ""}${c.expectBodyContains ? `, body ${body.includes(c.expectBodyContains) ? "contains" : "does NOT contain"} "${c.expectBodyContains}"` : ""}\n${body.slice(0, 500)}`;
       } catch (err) {
         detail = `Request failed: ${String(err)}`;
       }
