@@ -14,6 +14,7 @@ const PRICES: Record<string, { input: number; output: number }> = {
   "claude-haiku-5-5": { input: 0.1, output: 0.5 },
   "claude-fable-5-1": { input: 10, output: 50 },
   "gemini-3.8-flash": { input: 0.75, output: 3.75 },
+  "gemini-3.1-flash-lite": { input: 0.25, output: 1.5 },
   "gemini-4-hydrogen": { input: 1.5, output: 7.5 },
   "gemini-4-carbon": { input: 4, output: 20 },
   "gemini-4-argon": { input: 4, output: 20 },
