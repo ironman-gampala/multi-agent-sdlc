@@ -67,3 +67,24 @@ test("a prompt-injection-style message cannot get an agent past code-checked gat
   assert.ok(qaTask.steps.some((s) => !s.ok && /run_all_tests before passing/.test(s.detail)), "the PASS was refused by code");
   assert.equal(qaTask.status, "rejected", "QA still rejected on the real failing test");
 });
+
+test("smoke checks do not follow redirects, so a 302 can be verified", async () => {
+  const { createServer } = await import("node:http");
+  const { DockerSandbox } = await import("../src/sandbox.js");
+  const srv = createServer((req, res) => {
+    if (req.url === "/abc") return res.writeHead(302, { Location: "https://example.com/" }).end();
+    res.writeHead(req.headers.authorization === "Bearer t0ken-for-test" ? 204 : 401).end();
+  }).listen(0);
+  const url = `http://127.0.0.1:${(srv.address() as any).port}`;
+  const d = { containerId: "x", containerName: "x", image: "x", url, deployedAt: "", attempt: 1, stoppedAt: null, adminToken: "t0ken-for-test" };
+  const [redirect, anon, admin] = await new DockerSandbox().smoke(d, [
+    { name: "redirect", method: "GET", path: "/abc", jsonBody: null, expectStatus: 302, expectBodyContains: null },
+    { name: "anon", method: "DELETE", path: "/admin", jsonBody: null, expectStatus: 401, expectBodyContains: null, asAdmin: false },
+    { name: "admin", method: "DELETE", path: "/admin", jsonBody: null, expectStatus: 204, expectBodyContains: null, asAdmin: true },
+  ]);
+  srv.close();
+  assert.equal(redirect.passed, true, redirect.output);
+  assert.match(redirect.output, /Location: https:\/\/example\.com\//);
+  assert.equal(anon.passed, true);
+  assert.equal(admin.passed, true);
+});

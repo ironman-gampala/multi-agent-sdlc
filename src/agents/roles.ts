@@ -368,20 +368,20 @@ export function sreTools(c: RoleContext, onDeployed: (d: import("../types.js").D
     }),
     tool({
       name: "smoke_check",
-      description: "Send one real HTTP request to the new deployment and compare status and body.",
+      description: "Send one real HTTP request to the new deployment and compare status and body. Redirects are not followed, so a redirect shows as its 3xx status with the Location header. asAdmin=true sends the deployment's admin token; leave it false to check that admin endpoints refuse anonymous requests.",
       schema: z.object({
         name: z.string(),
         method: z.enum(["GET", "POST", "PATCH", "DELETE"]),
         path: z.string().startsWith("/"),
-        jsonBody: z.string().nullable(),
+        jsonBody: z.string().nullable().optional().describe("JSON request body, or null"),
         expectStatus: z.number().int(),
-        expectBodyContains: z.string().nullable(),
-        asAdmin: z.boolean().describe("Send the deployment's admin token (for admin endpoints)"),
+        expectBodyContains: z.string().nullable().optional(),
+        asAdmin: z.boolean().optional().describe("Send the deployment's admin token (default false)"),
       }),
       run: async (check) => {
         if (!c.executionOn) return { simulated: true };
         if (!deployment) throw new ToolRefusal("Deploy first.");
-        const [r] = await c.sandbox.smoke(deployment, [check]);
+        const [r] = await c.sandbox.smoke(deployment, [{ ...check, jsonBody: check.jsonBody ?? null, expectBodyContains: check.expectBodyContains ?? null, asAdmin: check.asAdmin ?? false }]);
         c.task.exec.push(r);
         c.save();
         if (r.passed) smokePassedSinceDeploy++;
