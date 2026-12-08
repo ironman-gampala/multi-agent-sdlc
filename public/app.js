@@ -358,7 +358,7 @@
       body += `<h3>Idea</h3><p>${esc(run.idea)}</p>`;
       if (run.finalSummary) body += `<h3>Summary</h3><p>${esc(run.finalSummary)}</p>`;
       body += `<p><a href="/api/runs/${run.id}/report.md" target="_blank" rel="noopener">Open the full report (Markdown)</a></p>`;
-      if ((run.blackboard?.codeVersion || 0) > 0) body += `<p><a class="btn quiet small" href="/api/runs/${run.id}/download.zip" download>Download code (.zip)</a> <span class="hint">Every file the agents wrote, plus the Dockerfile, run report and how to run it.</span></p>`;
+      if ((run.blackboard?.codeVersion || 0) > 0) body += `<p><a class="btn quiet small" href="/api/runs/${run.id}/download.zip" download>Download code (.zip)</a> <span class="hint">Every file the agents wrote, plus the run report and how to run it.</span></p>`;
     } else if (drawer.tab === "decisions") {
       body = run.decisions.length
         ? `<p class="hint">Every move the supervisor proposed, and whether the pipeline rules allowed it.</p><ol class="log">${run.decisions.map((d) => `<li class="${d.allowed ? "" : "refused"}"><span class="t">${time(d.at)}</span><span class="k">${d.allowed ? "allowed" : "refused"}</span><span><strong>${esc(d.action)}</strong> ${esc(d.detail)}${d.reason ? `<br>${esc(d.reason)}` : ""}</span></li>`).join("")}</ol>`

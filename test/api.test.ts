@@ -110,7 +110,8 @@ test("runs are private to their owner", async () => {
     assert.match(dl.headers.get("content-disposition") ?? "", /attachment; filename="create-an-ecommerce-site-[0-9a-f]{8}\.zip"/);
     const entries = readZip(Buffer.from(await dl.arrayBuffer()));
     const names = [...entries.keys()].map((n) => n.replace(/^[^/]+\//, ""));
-    for (const f of [...files, "Dockerfile", ".dockerignore", "HOW_TO_RUN.md", "RUN_REPORT.md"]) assert.ok(names.includes(f), `zip has ${f}`);
+    for (const f of [...files, "HOW_TO_RUN.md", "RUN_REPORT.md"]) assert.ok(names.includes(f), `zip has ${f}`);
+    assert.ok(!names.includes("Dockerfile"));
     const server = [...entries].find(([n]) => n.endsWith("/server.js"))![1];
     assert.equal(server, await (await one(`/api/runs/${run.id}/file?path=server.js`)).text());
   } finally {

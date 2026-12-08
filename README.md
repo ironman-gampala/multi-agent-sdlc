@@ -93,7 +93,7 @@ Every agent prompt includes the same contract, so the orchestrator can always bu
 
 The orchestrator writes the Dockerfile itself. Generated code lives in `DATA_DIR/workspaces/<run id>/`. Deployed apps listen only on `127.0.0.1`.
 
-To take the code with you, use **Download code** on the run's lane or in its panel. You get a zip with every file the agents wrote, the Dockerfile, `RUN_REPORT.md` and `HOW_TO_RUN.md`.
+To take the code with you, use **Download code** on the run's lane or in its panel. You get a zip with every file the agents wrote, `RUN_REPORT.md` and `HOW_TO_RUN.md`.
 
 ## Tracing
 

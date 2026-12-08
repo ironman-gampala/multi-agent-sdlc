@@ -8,7 +8,7 @@ import { UserError, type Decision, type Orchestrator } from "./orchestrator.js";
 import { runToMarkdown } from "./report.js";
 import type { RunStore } from "./store.js";
 import type { Run } from "./types.js";
-import { DOCKERFILE, DOCKERIGNORE, WorkspaceError } from "./workspace.js";
+import { WorkspaceError } from "./workspace.js";
 import { zip } from "./zip.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -202,7 +202,7 @@ export function createApp(cfg: Config, store: RunStore, pipeline: Orchestrator, 
   });
 
   // The run's generated project as a .zip: every file the agents wrote, plus the
-  // Dockerfile the orchestrator builds it with, the run report, and how to run it.
+  // run report and how to run it.
   app.get("/api/runs/:id/download.zip", wrap(async (req, res) => {
     const run = own(req, res);
     if (!run) return;
@@ -227,20 +227,11 @@ export function createApp(cfg: Config, store: RunStore, pipeline: Orchestrator, 
       "PORT=3000 ADMIN_TOKEN=change-me npm start",
       "```",
       "",
-      "Or with Docker:",
-      "",
-      "```bash",
-      `docker build -t ${slug || "app"} .`,
-      `docker run -p 3000:3000 -e ADMIN_TOKEN=change-me ${slug || "app"}`,
-      "```",
-      "",
       "`RUN_REPORT.md` has the spec, each agent's work, test results and handoff packets.",
       "",
     ].join("\n");
     const entries = [
       ...(await Promise.all(files.map(async (f) => ({ path: `${folder}/${f.path}`, data: Buffer.from(await ws.read(f.path)) })))),
-      { path: `${folder}/Dockerfile`, data: Buffer.from(DOCKERFILE) },
-      { path: `${folder}/.dockerignore`, data: Buffer.from(DOCKERIGNORE) },
       { path: `${folder}/HOW_TO_RUN.md`, data: Buffer.from(howTo) },
       { path: `${folder}/RUN_REPORT.md`, data: Buffer.from(runToMarkdown(run)) },
     ];
