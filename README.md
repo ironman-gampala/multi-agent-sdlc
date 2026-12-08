@@ -93,6 +93,8 @@ Every agent prompt includes the same contract, so the orchestrator can always bu
 
 The orchestrator writes the Dockerfile itself. Generated code lives in `DATA_DIR/workspaces/<run id>/`. Deployed apps listen only on `127.0.0.1`.
 
+To take the code with you, use **Download code** on the run's lane or in its panel. You get a zip with every file the agents wrote, `RUN_REPORT.md` and `HOW_TO_RUN.md`.
+
 ## Tracing
 
 Each run records one trace: the run, the supervisor, each agent assignment, and inside those every model call, tool call and sandbox command (build, tests, deploy, smoke checks). Model calls carry the model, token counts, cost, stop reason and previews of input and output. Tool calls carry their arguments, result and whether a guardrail refused them.

@@ -171,7 +171,8 @@
           : r.status === "interrupted"
             ? `<span class="hint">Interrupted</span>`
             : "";
-    stations.push(`<div class="${relCls}"><span class="dot" aria-hidden="true"></span><span class="stage-name">Live</span><div class="release">${relBody}</div></div>`);
+    const dl = r.hasCode ? `<a class="dl" href="/api/runs/${r.id}/download.zip" download>Download code</a>` : "";
+    stations.push(`<div class="${relCls}"><span class="dot" aria-hidden="true"></span><span class="stage-name">Live</span><div class="release">${relBody}${dl}</div></div>`);
     const rework = (r.reworkCycles?.qa || 0) + (r.reworkCycles?.sre || 0) + (r.reworkCycles?.pm || 0);
     const note = released
       ? rework
@@ -357,6 +358,7 @@
       body += `<h3>Idea</h3><p>${esc(run.idea)}</p>`;
       if (run.finalSummary) body += `<h3>Summary</h3><p>${esc(run.finalSummary)}</p>`;
       body += `<p><a href="/api/runs/${run.id}/report.md" target="_blank" rel="noopener">Open the full report (Markdown)</a></p>`;
+      if ((run.blackboard?.codeVersion || 0) > 0) body += `<p><a class="btn quiet small" href="/api/runs/${run.id}/download.zip" download>Download code (.zip)</a> <span class="hint">Every file the agents wrote, plus the run report and how to run it.</span></p>`;
     } else if (drawer.tab === "decisions") {
       body = run.decisions.length
         ? `<p class="hint">Every move the supervisor proposed, and whether the pipeline rules allowed it.</p><ol class="log">${run.decisions.map((d) => `<li class="${d.allowed ? "" : "refused"}"><span class="t">${time(d.at)}</span><span class="k">${d.allowed ? "allowed" : "refused"}</span><span><strong>${esc(d.action)}</strong> ${esc(d.detail)}${d.reason ? `<br>${esc(d.reason)}` : ""}</span></li>`).join("")}</ol>`
@@ -370,7 +372,7 @@
     } else if (drawer.tab === "files") {
       const { files } = await api(`/api/runs/${runId}/files`);
       body = files.length
-        ? `<ul class="files">${files.map((f) => `<li><a href="#" data-file="${esc(f.path)}">${esc(f.path)}</a> <span class="size">${(f.size / 1024).toFixed(1)} KB</span></li>`).join("")}</ul><div id="file-view"></div>`
+        ? `<p><a class="btn quiet small" href="/api/runs/${runId}/download.zip" download>Download all as .zip</a></p><ul class="files">${files.map((f) => `<li><a href="#" data-file="${esc(f.path)}">${esc(f.path)}</a> <span class="size">${(f.size / 1024).toFixed(1)} KB</span></li>`).join("")}</ul><div id="file-view"></div>`
         : `<p class="hint">No files yet. The Engineer writes them.</p>`;
     } else if (drawer.tab === "trace") {
       body = await traceHtml(runId);
