@@ -4,7 +4,29 @@ import type { AddressInfo } from "node:net";
 import { createApp } from "../src/app.js";
 import { Auth } from "../src/auth.js";
 
+import { inflateRawSync } from "node:zlib";
 import { setup, waitDone } from "./helpers.js";
+
+/** Reads a zip through its central directory and returns name -> text. */
+function readZip(buf: Buffer): Map<string, string> {
+  const end = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  const count = buf.readUInt16LE(end + 10);
+  let p = buf.readUInt32LE(end + 16);
+  const out = new Map<string, string>();
+  for (let i = 0; i < count; i++) {
+    assert.equal(buf.readUInt32LE(p), 0x02014b50);
+    const method = buf.readUInt16LE(p + 10);
+    const size = buf.readUInt32LE(p + 20);
+    const nameLen = buf.readUInt16LE(p + 28);
+    const local = buf.readUInt32LE(p + 42);
+    const name = buf.subarray(p + 46, p + 46 + nameLen).toString("utf8");
+    const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
+    const body = buf.subarray(start, start + size);
+    out.set(name, (method === 8 ? inflateRawSync(body) : body).toString("utf8"));
+    p += 46 + nameLen;
+  }
+  return out;
+}
 
 async function serve() {
   const ctx = await setup();
@@ -79,6 +101,18 @@ test("runs are private to their owner", async () => {
     assert.match(await (await one(`/api/runs/${run.id}/file?path=server.js`)).text(), /createApp/);
     assert.equal((await one(`/api/runs/${run.id}/file?path=../../etc/passwd`)).status, 400);
     assert.match(await (await one(`/api/runs/${run.id}/report.md`)).text(), /## 4\. SRE/);
+
+    // The generated project downloads as a zip, for the owner only.
+    assert.equal((await two(`/api/runs/${run.id}/download.zip`)).status, 404);
+    const dl = await one(`/api/runs/${run.id}/download.zip`);
+    assert.equal(dl.status, 200);
+    assert.equal(dl.headers.get("content-type"), "application/zip");
+    assert.match(dl.headers.get("content-disposition") ?? "", /attachment; filename="create-an-ecommerce-site-[0-9a-f]{8}\.zip"/);
+    const entries = readZip(Buffer.from(await dl.arrayBuffer()));
+    const names = [...entries.keys()].map((n) => n.replace(/^[^/]+\//, ""));
+    for (const f of [...files, "Dockerfile", ".dockerignore", "HOW_TO_RUN.md", "RUN_REPORT.md"]) assert.ok(names.includes(f), `zip has ${f}`);
+    const server = [...entries].find(([n]) => n.endsWith("/server.js"))![1];
+    assert.equal(server, await (await one(`/api/runs/${run.id}/file?path=server.js`)).text());
   } finally {
     await s.close();
   }
