@@ -1,6 +1,14 @@
 # multi-agent-sdlc
 
-Give it a one-line product idea. It runs a Product Manager, an Engineer, QA and an SRE as LLM agents, and gives you back a spec, a tested Node.js app, and that app running in a local Docker container.
+A vibe-coding platform that runs like a software team. Describe the app you want in a sentence. A Product Manager, an Engineer, QA and an SRE, each an LLM agent, turn it into a spec, a tested Node.js app, and that app running in a local Docker container. You can download the code when it's done.
+
+Most vibe-coding tools hand a prompt to one model and show you whatever it wrote. Here the work goes through the stages a real team uses, and each stage has to prove itself before the next one starts:
+
+- The spec needs numbered requirements and acceptance criteria before any code is written.
+- Code only moves on when its tests actually pass in a container, not when the model says they do.
+- QA writes its own tests and can send the code back with the real failure output, up to twice.
+- Nothing is deployed until it has passed a health check and smoke tests, and a failed deploy rolls back.
+- You can approve, send back or edit each stage yourself, and every step, cost and decision shows on the board.
 
 ![The board: each run is a lane across the stages; chips are attempts, the rail fills as gates pass](docs/images/board.png)
 
